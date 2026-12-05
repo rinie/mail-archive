@@ -10,7 +10,8 @@
     "archive:verify": "node backend/ingest/verifyArchive.js",
     "unpartition": "node backend/ingest/unpartitionMbox.js",
     "server": "node backend/server.js",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "jmap": "node backend/jmap/jmapServer.js"
   },
   "dependencies": {
     "@duckdb/node-api": "1.5.5-r.1",

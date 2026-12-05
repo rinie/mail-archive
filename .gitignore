@@ -5,6 +5,7 @@ mail.duckdb.pre-*
 attachments/
 locations/
 archive/
+bulwark-lite/
 partition_backups/
 partition_runs/
 backend/config.js

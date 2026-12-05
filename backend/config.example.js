@@ -42,4 +42,13 @@ module.exports = {
   partitionJournalDir,
   archiveDir,
   wsPort: 8787,
+  // JMAP spike server (backend/jmap/jmapServer.js, `npm run jmap`): local-only
+  // Basic-auth login for Bulwark, the port it listens on (127.0.0.1 only),
+  // where the unzipped Bulwark Lite release lives, and where to write the
+  // JMAP call log.
+  jmapPort: 8790,
+  jmapUser: 'me',
+  jmapPassword: 'choose-a-local-password',
+  bulwarkDir: path.join(__dirname, '..', 'bulwark-lite'),
+  jmapLogDir: path.join(__dirname, '..'),
 };
