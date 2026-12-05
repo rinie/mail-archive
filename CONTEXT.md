@@ -405,6 +405,34 @@ chunks by content, compresses and deduplicates, so even Thunderbird's
 growing Inbox backs up only what changed. The project's own CSV files
 (locations, labels, `tb_changes.csv`, manifest) belong in the backup too.
 
+**Step 2 status (implemented, tested on a scratch copy only).**
+`archiveStore.js` (year files, append-only `catalog.csv` as the commit
+marker, crash recovery that truncates uncommitted tails and refuses a file
+shorter than its catalog), `labelStore.js` (`labels.csv`, `tb_changes.csv`),
+`archiveInit.js` (`npm run archive:init`, one-time import, read-only on
+Thunderbird) and `verifyArchive.js` (`npm run archive:verify`, read-only).
+`runIngest.js` appends new arrivals before advancing `ingest_state`, and
+compares each full rescan with the folder's previous location shard to log
+moves/deletions. It no longer calls `partitionMbox.js` at all.
+`backend/configLoader.js` lets every module run against another config via
+`MAIL_ARCHIVE_CONFIG`, which is how tests stay out of the real `locations/`
+and `archive/`.
+- `catalog.csv` has a `source` column (`thunderbird`; later e.g. `gyb` for
+  a Got Your Back reader, which would plug in as a second source).
+- `contentHash` ignores the envelope line, `X-Mozilla-Status`/`Status2`/
+  `Keys`, trailing line breaks, and CRLF vs LF. Synthetic Message-IDs use
+  it, so the 4 synthetic ids in the live `mail.duckdb` change once more:
+  rebuild the index from scratch when switching the live setup over.
+- Scratch-copy results: 22,918 Thunderbird messages -> 22,820 archived in
+  ~95 s (98 byte-identical copies merged into labels). 1,203 Message-IDs
+  are stored more than once on purpose: every pair has different
+  `Received`/`X-UIDL` headers, i.e. separate POP3 deliveries from xs4all
+  (108 even differ in body); the index still shows each Message-ID once.
+  Simulated a new arrival, an Inbox -> AA move (new envelope + flipped read
+  status: recognised as the same message) and a delete + compaction: logged
+  as `moved`/`deleted`, labels updated, the deleted message still readable
+  from the archive, a repeat ingest a no-op, verify clean.
+
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
 3) Thunderbird trimming, tested on copies (original / trimmed / restored);

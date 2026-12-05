@@ -1,9 +1,8 @@
 const fs = require('node:fs');
-const path = require('node:path');
 const {
   VARCHAR, BIGINT, SMALLINT, TIMESTAMP, BOOLEAN,
 } = require('@duckdb/node-api');
-const config = require('../config');
+const config = require('../configLoader');
 const { getConnection, toTimestampParam } = require('../duckdbClient');
 const { discoverMboxFiles } = require('./discoverMboxFiles');
 const { splitMboxMessages, parseMboxMessage } = require('./mboxParser');
@@ -12,8 +11,9 @@ const {
   setIngestState,
   needsCompactionFallback,
 } = require('./ingestState');
-const { upsertLocations } = require('./locationIndex');
-const { checkAndPartition } = require('./partitionMbox');
+const { readLocations, upsertLocations, replaceLocations } = require('./locationIndex');
+const archiveStore = require('./archiveStore');
+const labelStore = require('./labelStore');
 
 const MESSAGE_TYPES = {
   messageId: VARCHAR,
@@ -45,8 +45,12 @@ function orNull(value) {
   return value === undefined ? null : value;
 }
 
+// Returns true if the row was new. Attachments are only inserted for new
+// rows: a message re-encountered during a full rescan already has them
+// (re-inserting was the double-insertion bug the location-index migration
+// found).
 async function insertMessage(connection, message) {
-  await connection.run(
+  const reader = await connection.runAndReadAll(
     `INSERT INTO messages (
        message_id, mbox_file, date_utc, year, month,
        from_addr, to_addr, subject, body_text, body_html, has_attachments
@@ -54,7 +58,8 @@ async function insertMessage(connection, message) {
        $messageId, $mboxFile, $dateUtc, $year, $month,
        $fromAddr, $toAddr, $subject, $bodyText, $bodyHtml, $hasAttachments
      )
-     ON CONFLICT (message_id) DO NOTHING`,
+     ON CONFLICT (message_id) DO NOTHING
+     RETURNING message_id`,
     {
       messageId: message.messageId,
       mboxFile: message.mboxFile,
@@ -70,6 +75,7 @@ async function insertMessage(connection, message) {
     },
     MESSAGE_TYPES,
   );
+  return reader.getRowObjectsJS().length > 0;
 }
 
 async function insertAttachment(connection, messageId, attachment) {
@@ -99,25 +105,37 @@ function readTail(mboxPath, startOffset, currentSize) {
   return buffer;
 }
 
-async function ingestOneFile(connection, mboxPath) {
+// `ctx` (from runIngest): { archive, labels, disappeared }. archive/labels
+// are null until `npm run archive:init` has run once; until then mail is
+// indexed but not archived (the initial import picks it up anyway, since it
+// scans every Thunderbird folder in full).
+async function ingestOneFile(connection, mboxPath, ctx = {}) {
   const currentSize = fs.statSync(mboxPath).size;
-  if (currentSize === 0) return { parsed: 0, fallback: false };
+  if (currentSize === 0) return { parsed: 0, archived: 0, fallback: false };
 
   const state = await getIngestState(connection, mboxPath);
   const fallback = needsCompactionFallback(mboxPath, state);
   const startOffset = fallback || !state ? 0 : state.lastOffset;
 
   if (startOffset >= currentSize) {
-    return { parsed: 0, fallback };
+    return { parsed: 0, archived: 0, fallback };
   }
+
+  // A scan from offset 0 sees the whole file, so whatever its previous
+  // location shard knew about that's no longer here has been moved or
+  // deleted in Thunderbird since.
+  const fullScan = startOffset === 0;
+  const previousIds = fullScan ? new Set(readLocations(mboxPath).keys()) : null;
 
   const buffer = readTail(mboxPath, startOffset, currentSize);
   const rawMessages = splitMboxMessages(buffer, startOffset);
+  const folder = labelStore.folderLabel(mboxPath);
 
-  // Location entries are collected here and flushed once at the end (see
-  // upsertLocations) rather than written per message -- a per-message
-  // shard rewrite would be O(n^2) for a file with many new messages.
+  // Location entries are collected here and flushed once at the end rather
+  // than written per message -- a per-message shard rewrite would be
+  // O(n^2) for a file with many new messages.
   const locationEntries = [];
+  const arrivals = [];
 
   // Sequential on purpose: keeps memory bounded (one message decoded/
   // written at a time) and preserves file order for easier debugging.
@@ -132,28 +150,51 @@ async function ingestOneFile(connection, mboxPath) {
     });
 
     // eslint-disable-next-line no-await-in-loop
-    await insertMessage(connection, message);
+    const isNew = await insertMessage(connection, message);
+    if (isNew) {
+      for (let j = 0; j < attachments.length; j += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await insertAttachment(connection, message.messageId, attachments[j]);
+      }
+    }
 
-    // Upserted unconditionally, regardless of whether insertMessage's own
-    // INSERT was a no-op on conflict: this is what closes the latent
-    // stale-location bug (see CONTEXT.md) -- a message re-encountered
-    // during a full rescan (compaction fallback or a partition rewrite)
-    // always gets its current, real location recorded, never silently
-    // skipped.
+    // Recorded unconditionally, whether or not the INSERT above was a
+    // no-op: a message re-encountered during a full rescan always gets its
+    // current, real location (see CONTEXT.md).
     locationEntries.push({
       messageId: message.messageId,
       byteOffset: message.byteOffset,
       byteLength: message.byteLength,
     });
 
-    for (let j = 0; j < attachments.length; j += 1) {
-      // eslint-disable-next-line no-await-in-loop
-      await insertAttachment(connection, message.messageId, attachments[j]);
+    if (ctx.archive) {
+      labelStore.addLabel(ctx.labels, message.contentHash, folder);
+      arrivals.push({
+        raw: rawMessage.raw,
+        contentHash: message.contentHash,
+        messageId: message.messageId,
+        folder,
+      });
     }
     parsedCount += 1;
   }
 
-  if (locationEntries.length > 0) {
+  // Archive before advancing ingest_state: if this run dies before the
+  // archive commit, the next run re-reads the same tail and tries again,
+  // so the archive never misses a message Thunderbird once held.
+  let archived = 0;
+  if (ctx.archive) {
+    archived = archiveStore.appendArrivals(ctx.archive, arrivals).length;
+    labelStore.saveLabels(ctx.labels);
+  }
+
+  if (fullScan) {
+    replaceLocations(mboxPath, locationEntries);
+    const currentIds = new Set(locationEntries.map((entry) => entry.messageId));
+    previousIds.forEach((messageId) => {
+      if (!currentIds.has(messageId)) ctx.disappeared?.push({ mboxPath, folder, messageId });
+    });
+  } else if (locationEntries.length > 0) {
     upsertLocations(mboxPath, locationEntries);
   }
 
@@ -162,87 +203,92 @@ async function ingestOneFile(connection, mboxPath) {
     fileSizeAtRun: currentSize,
   });
 
-  return { parsed: parsedCount, fallback };
+  return { parsed: parsedCount, archived, fallback };
+}
+
+// Classifies messages that vanished from a Thunderbird folder during this
+// run, once every folder has been rescanned: still present in some other
+// folder's shard -> `moved` (and the old folder's label goes); present
+// nowhere -> `deleted` (labels kept, so the archive still knows where it
+// lived). Either way the archive keeps the message.
+function recordDisappearances(ctx, mboxFiles, { now = new Date() } = {}) {
+  if (ctx.disappeared.length === 0) return [];
+
+  const shards = mboxFiles.map((mboxPath) => ({
+    folder: labelStore.folderLabel(mboxPath),
+    ids: new Set(readLocations(mboxPath).keys()),
+  }));
+
+  const rows = ctx.disappeared.map(({ folder, messageId }) => {
+    const entry = ctx.archive.byMessageId.get(messageId);
+    const hash = entry ? entry.contentHash : '';
+    const stillIn = shards
+      .filter((shard) => shard.folder !== folder && shard.ids.has(messageId))
+      .map((shard) => shard.folder);
+    if (stillIn.length > 0 && hash) labelStore.removeLabel(ctx.labels, hash, folder);
+    return {
+      detected_at: now.toISOString(),
+      message_id: messageId,
+      content_hash: hash,
+      tb_folder: folder,
+      change: stillIn.length > 0 ? 'moved' : 'deleted',
+      new_folder: stillIn.join(';'),
+    };
+  });
+
+  labelStore.appendTbChanges(rows);
+  labelStore.saveLabels(ctx.labels);
+  return rows;
 }
 
 async function runIngest() {
   const connection = await getConnection(config.dbPath);
   const mboxFiles = discoverMboxFiles(config.mailRootDir);
 
+  const archive = archiveStore.isInitialized() ? archiveStore.openArchive() : null;
+  if (!archive) {
+    console.warn(
+      'Archive not initialized (run `npm run archive:init` once): new mail is indexed '
+      + 'but not yet copied into the archive.',
+    );
+  }
+  const ctx = {
+    archive,
+    labels: archive ? labelStore.loadLabels() : null,
+    disappeared: [],
+  };
+
   console.log(`Discovered ${mboxFiles.length} mbox file(s) under ${config.mailRootDir}`);
 
   for (let i = 0; i < mboxFiles.length; i += 1) {
     const mboxPath = mboxFiles[i];
     // eslint-disable-next-line no-await-in-loop
-    const result = await ingestOneFile(connection, mboxPath);
+    const result = await ingestOneFile(connection, mboxPath, ctx);
+    const scope = result.fallback ? 'rescanned' : 'parsed';
     const note = result.fallback ? ' (compaction fallback: full rescan)' : '';
-    console.log(`${mboxPath}: parsed ${result.parsed} new message(s)${note}`);
-  }
-}
-
-// Folders eligible for dynamic partitioning once they cross the size
-// threshold (see partitionMbox.js). Starts with just Inbox -- the one that
-// actually grows forever from live POP3 delivery.
-const LIVE_FOLDERS = ['Inbox'];
-
-async function applyPartitionResult(connection, result) {
-  const updateTypes = { messageId: VARCHAR, mboxFile: VARCHAR };
-  for (let i = 0; i < result.mboxFileUpdates.length; i += 1) {
-    const { messageId, mboxFile } = result.mboxFileUpdates[i];
-    // eslint-disable-next-line no-await-in-loop
-    await connection.run(
-      'UPDATE messages SET mbox_file = $mboxFile WHERE message_id = $messageId',
-      { messageId, mboxFile },
-      updateTypes,
+    console.log(
+      `${mboxPath}: ${scope} ${result.parsed} message(s), archived ${result.archived} new${note}`,
     );
   }
 
-  for (let i = 0; i < result.newIngestState.length; i += 1) {
-    const { mboxFile, newSize } = result.newIngestState[i];
-    // eslint-disable-next-line no-await-in-loop
-    await setIngestState(connection, mboxFile, { lastOffset: newSize, fileSizeAtRun: newSize });
-  }
-}
-
-// Partitioning is deliberately NOT called from the exported runIngest()
-// above -- server.js also calls that over the websocket while serving
-// live queries, and a partition rewrite racing against in-flight queries
-// resolving message locations would be a real hazard. This only runs from
-// the CLI entry point below (`node runIngest.js` / `npm run ingest`).
-async function runPartitioning(connection, { dryRun } = {}) {
-  for (let i = 0; i < LIVE_FOLDERS.length; i += 1) {
-    const mboxPath = path.join(config.mailRootDir, LIVE_FOLDERS[i]);
-    const paths = {
-      manifestPath: config.manifestPath,
-      backupDir: config.partitionBackupDir,
-      journalDir: config.partitionJournalDir,
-    };
-    // eslint-disable-next-line no-await-in-loop
-    const result = await checkAndPartition(mboxPath, config.profileDir, paths, { dryRun });
-
-    if (result.partitioned) {
-      // eslint-disable-next-line no-await-in-loop
-      await applyPartitionResult(connection, result);
-      console.log(`Partitioned ${mboxPath}.`);
-    } else if (result.dryRun) {
-      console.log(`[dry run] ${mboxPath}: would partition (see plan above).`);
-    } else {
-      console.log(`${mboxPath}: not partitioned (${result.reason}).`);
-    }
-  }
-}
-
-if (require.main === module) {
-  const dryRun = process.argv.includes('--dry-run');
-  runIngest()
-    .then(async () => {
-      const connection = await getConnection(config.dbPath);
-      await runPartitioning(connection, { dryRun });
-    })
-    .catch((err) => {
-      console.error(err);
-      process.exitCode = 1;
+  if (archive) {
+    const changes = recordDisappearances(ctx, mboxFiles);
+    changes.forEach((change) => {
+      console.log(`Thunderbird ${change.change}: ${change.message_id} from ${change.tb_folder}`);
     });
+  }
 }
 
-module.exports = { runIngest, ingestOneFile };
+// Automatic partitioning used to run here after ingest; it's retired in
+// favour of the archive + Thunderbird trimming (see CONTEXT.md decision
+// record). partitionMbox.js stays until trimming replaces it, but nothing
+// calls it automatically any more -- so `npm run ingest` can never rewrite
+// a live Thunderbird mbox file.
+if (require.main === module) {
+  runIngest().catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { runIngest, ingestOneFile, recordDisappearances };

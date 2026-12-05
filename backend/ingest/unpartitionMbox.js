@@ -6,7 +6,7 @@ const {
 } = require('./partitionMbox');
 const { upsertLocations, deleteShard } = require('./locationIndex');
 const { readManifestRows, removeManifestRows } = require('./partitionManifest');
-const config = require('../config');
+const config = require('../configLoader');
 const { getConnection } = require('../duckdbClient');
 const { setIngestState, deleteIngestState } = require('./ingestState');
 

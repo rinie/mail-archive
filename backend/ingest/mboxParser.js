@@ -45,6 +45,34 @@ function unwrapEnvelope(rawMessage) {
   return Buffer.from(unescaped, 'latin1');
 }
 
+// Thunderbird rewrites these headers in place whenever a message's read /
+// flagged / tag state changes, and writes a fresh "From " envelope line
+// whenever it copies a message into another folder. Neither says anything
+// about the message itself, so the content hash ignores them.
+const MOZILLA_STATE_HEADER_RE = /^X-Mozilla-(?:Status2?|Keys):[^\n]*\n/gim;
+
+// SHA-256 of a raw mbox message (as produced by splitMboxMessages) minus
+// the envelope line, Thunderbird's state headers and trailing line breaks,
+// with CRLF read as LF:
+// the same message hashes the same in every folder, before and after being
+// marked read, and before and after being copied into the archive. This is
+// the archive's dedup key (see archiveStore.js) and the basis for
+// synthetic message ids.
+function contentHash(raw) {
+  const text = raw.toString('latin1');
+  const firstNewline = text.indexOf('\n');
+  const rest = firstNewline === -1 ? '' : text.slice(firstNewline + 1);
+  const headerEnd = rest.search(/\n\r?\n/);
+  const headers = headerEnd === -1 ? rest : rest.slice(0, headerEnd + 1);
+  const body = headerEnd === -1 ? '' : rest.slice(headerEnd + 1);
+  const stripped = `${headers.replace(MOZILLA_STATE_HEADER_RE, '')}${body}`;
+  // Line endings normalized to LF: the same message saved by different
+  // tools (Thunderbird on Windows, .eml exports such as GYB's) can differ
+  // only in CRLF vs LF, and must still count as one message.
+  const canonical = stripped.replace(/\r\n/g, '\n').replace(/\n+$/, '');
+  return crypto.createHash('sha256').update(Buffer.from(canonical, 'latin1')).digest('hex');
+}
+
 // A handful of US zone *names* (rather than an RFC 2822 numeric offset)
 // turn up from old Outlook/Outlook Express senders. Each already resolves
 // DST unambiguously (the name itself says "Daylight" or "Standard"), so
@@ -113,9 +141,11 @@ async function parseMboxMessage({ mboxFile, offset, raw }) {
   // relocation (partitioning, or even a plain Thunderbird compaction) --
   // confirmed by a real partition-run failure where these 4 messages'
   // "identity" changed the moment they moved, breaking the primary-key
-  // invariant. Content is stable across moves; position is not.
-  const messageId = parsed.messageId
-    || `<${crypto.createHash('sha256').update(raw).digest('hex')}@local-synthetic>`;
+  // invariant. A hash of the raw bytes isn't stable either: Thunderbird
+  // rewrites X-Mozilla-Status when a message is read and a new envelope
+  // line when it's copied. contentHash ignores exactly those.
+  const hash = contentHash(raw);
+  const messageId = parsed.messageId || `<${hash}@local-synthetic>`;
 
   // mailparser silently falls back to `new Date()` for a Date header it
   // can't parse (confirmed against real mail in this archive with a
@@ -134,6 +164,7 @@ async function parseMboxMessage({ mboxFile, offset, raw }) {
   return {
     message: {
       messageId,
+      contentHash: hash,
       mboxFile,
       byteOffset: offset,
       byteLength: raw.length,
@@ -161,4 +192,6 @@ async function parseMboxMessage({ mboxFile, offset, raw }) {
   };
 }
 
-module.exports = { splitMboxMessages, unwrapEnvelope, parseMboxMessage };
+module.exports = {
+  splitMboxMessages, unwrapEnvelope, contentHash, parseMboxMessage,
+};

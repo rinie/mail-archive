@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { getConnection } = require('../duckdbClient');
-const config = require('../config');
+const config = require('../configLoader');
 const { retrieveMessage } = require('./messageLocator');
 
 // One-off verification: for a random sample of real messages with
