@@ -9,6 +9,7 @@ const labelStore = require('../ingest/labelStore');
 const { readCsv, writeCsvAtomic } = require('../ingest/csvUtil');
 const { unwrapEnvelope } = require('../ingest/mboxParser');
 const { MethodError } = require('./jmapErrors');
+const { loadSourceFlags } = require('../fetch/arrivals');
 
 // In-memory JMAP view of the archive, for the Bulwark spike (read-mostly).
 //
@@ -192,6 +193,7 @@ class JmapStore {
 
     this.labels = labelStore.loadLabels('client');
     this.labelsStamp = labelStore.labelEventsStamp();
+    this.sourceFlags = loadSourceFlags();
 
     readCsv(keywordsPath()).forEach((row) => {
       if (!this.overrides.has(row.content_hash)) this.overrides.set(row.content_hash, {});
@@ -214,7 +216,12 @@ class JmapStore {
       entries.forEach((entry) => {
         const filePath = path.join(config.archiveDir, entry.archiveFile);
         const headerText = readHeaderText(fds, filePath, entry.byteOffset, entry.byteLength);
+        // Starting keywords: what Thunderbird had written (X-Mozilla-Status)
+        // or what the server said when a fetcher downloaded it.
         const keywords = keywordsFromHeaders(headerText);
+        (this.sourceFlags.get(entry.contentHash) || []).forEach((keyword) => {
+          keywords[keyword] = true;
+        });
         Object.entries(this.overrides.get(entry.contentHash) || {}).forEach(([keyword, on]) => {
           if (on) {
             keywords[keyword] = true;
@@ -265,6 +272,7 @@ class JmapStore {
       return 0;
     }
     const byMessageId = await loadMetadata(this.connection, fresh.map((e) => e.messageId));
+    this.sourceFlags = loadSourceFlags();
     const createdIds = this.addCatalogEntries(fresh, byMessageId);
     this.catalogCount = entries.length;
     this.searchCache.clear();

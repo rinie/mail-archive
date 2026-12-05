@@ -20,7 +20,7 @@ module.exports = [
     // Ingestion is a synchronous, single-threaded CLI walk over local mbox
     // files (byte-exact offsets, no concurrent requests to serve) — sync
     // fs calls are the natural fit here, not an accidental blocking bug.
-    files: ['backend/ingest/**/*.js'],
+    files: ['backend/ingest/**/*.js', 'backend/fetch/**/*.js'],
     rules: {
       'n/no-sync': 'off',
     },

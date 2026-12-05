@@ -345,4 +345,6 @@ if (require.main === module) {
   });
 }
 
-module.exports = { runIngest, ingestOneFile, recordDisappearances };
+module.exports = {
+  runIngest, ingestOneFile, recordDisappearances, insertMessage, insertAttachment,
+};

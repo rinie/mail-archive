@@ -4,6 +4,7 @@ const http = require('node:http');
 const config = require('../configLoader');
 const { loadJmapStore } = require('./jmapStore');
 const { runIngest } = require('../ingest/runIngest');
+const { runFetchers } = require('../fetch/runFetch');
 const archiveStore = require('../ingest/archiveStore');
 const {
   ACCOUNT_ID, MethodError, METHODS, bodyParts,
@@ -328,7 +329,8 @@ function serveStatic(req, res, url) {
 const DEFAULT_INGEST_INTERVAL_SECONDS = 300;
 
 // Periodic ingest inside the server: Thunderbird's folders -> index +
-// archive, then the JMAP view catches up. Runs never overlap.
+// archive, then the configured fetch sources (POP3/IMAP accounts), then the
+// JMAP view catches up. Runs never overlap.
 function startIngestLoop(store) {
   const intervalSeconds = config.ingestIntervalSeconds ?? DEFAULT_INGEST_INTERVAL_SECONDS;
   if (intervalSeconds <= 0) {
@@ -346,8 +348,11 @@ function startIngestLoop(store) {
     const started = Date.now();
     try {
       const totals = await runIngest({ quiet: true });
+      // Then the accounts this project fetches itself (config.sources).
+      const fetched = await runFetchers({ quiet: true });
       const added = await store.syncFromArchive();
-      if (totals.parsed > 0 || added > 0 || totals.changes.length > 0 || totals.deferred > 0) {
+      if (totals.parsed > 0 || added > 0 || totals.changes.length > 0 || totals.deferred > 0
+        || fetched.fetched > 0) {
         console.log(
           `[ingest] ${totals.parsed} parsed, ${totals.archived} archived, `
           + `${added} new in the client, `

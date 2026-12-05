@@ -45,11 +45,14 @@ function unwrapEnvelope(rawMessage) {
   return Buffer.from(unescaped, 'latin1');
 }
 
-// Thunderbird rewrites these headers in place whenever a message's read /
-// flagged / tag state changes, and writes a fresh "From " envelope line
-// whenever it copies a message into another folder. Neither says anything
-// about the message itself, so the content hash ignores them.
-const MOZILLA_STATE_HEADER_RE = /^X-Mozilla-(?:Status2?|Keys):[^\n]*\n/gim;
+// Thunderbird rewrites the X-Mozilla-* headers in place whenever a
+// message's read / flagged / tag state changes, writes a fresh "From "
+// envelope line whenever it copies a message into another folder, and adds
+// X-Account-Key and X-UIDL when it downloads a message over POP3. None of
+// them say anything about the message itself, so the content hash ignores
+// them -- which also makes Thunderbird's copy of a POP3 message hash the
+// same as the copy this project's own POP3 fetcher downloads.
+const MOZILLA_STATE_HEADER_RE = /^(?:X-Mozilla-(?:Status2?|Keys)|X-Account-Key|X-UIDL):[^\n]*\n/gim;
 
 // SHA-256 of a raw mbox message (as produced by splitMboxMessages) minus
 // the envelope line, Thunderbird's state headers and trailing line breaks,

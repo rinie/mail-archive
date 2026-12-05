@@ -1,5 +1,4 @@
 const fs = require('node:fs');
-const path = require('node:path');
 const { DuckDBInstance } = require('@duckdb/node-api');
 const config = require('../configLoader');
 const { discoverMboxFiles } = require('./discoverMboxFiles');
@@ -29,14 +28,14 @@ function checkArchiveFiles(entries, problems) {
     byFile.get(entry.archiveFile).push(entry);
   });
 
-  const onDisk = fs.readdirSync(archiveStore.archiveDir()).filter((name) => name.endsWith('.mbox'));
+  const onDisk = archiveStore.listArchiveFiles();
   onDisk.filter((name) => !byFile.has(name)).forEach((name) => {
     problems.push(`${name} has no catalog rows`);
   });
 
   let checked = 0;
   byFile.forEach((fileEntries, name) => {
-    const filePath = path.join(archiveStore.archiveDir(), name);
+    const filePath = archiveStore.archiveFilePath(name);
     if (!fs.existsSync(filePath)) {
       problems.push(`${name} is in the catalog but missing on disk`);
       return;
