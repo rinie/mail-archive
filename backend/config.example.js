@@ -51,4 +51,10 @@ module.exports = {
   jmapPassword: 'choose-a-local-password',
   bulwarkDir: path.join(__dirname, '..', 'bulwark-lite'),
   jmapLogDir: path.join(__dirname, '..'),
+  // The JMAP server runs ingest itself every ingestIntervalSeconds (0 = off;
+  // DuckDB can't share mail.duckdb with a separate ingest process). A
+  // Thunderbird file written to within ingestSettleSeconds is treated as
+  // possibly mid-write: its newest message waits for the next run.
+  ingestIntervalSeconds: 300,
+  ingestSettleSeconds: 10,
 };

@@ -3,6 +3,8 @@ const path = require('node:path');
 const http = require('node:http');
 const config = require('../configLoader');
 const { loadJmapStore } = require('./jmapStore');
+const { runIngest } = require('../ingest/runIngest');
+const archiveStore = require('../ingest/archiveStore');
 const {
   ACCOUNT_ID, MethodError, METHODS, bodyParts,
 } = require('./jmapMethods');
@@ -14,6 +16,10 @@ const {
 //   GET  /jmap/eventsource            push channel (pings only)
 //   GET  /config.json                 Bulwark Lite runtime config
 //   GET  /*                           Bulwark Lite static files (config.bulwarkDir)
+// It also runs ingest itself (at startup, then every ingestIntervalSeconds):
+// DuckDB locks mail.duckdb across processes, so ingest has to live in the
+// same process as the server that reads the index. New mail then shows up
+// in the client by itself (EventSource push after each run).
 // Bound to 127.0.0.1 only. Every method call is logged to jmap_calls.log
 // and tallied in jmap_methods_seen.json under config.jmapLogDir.
 //
@@ -319,6 +325,47 @@ function serveStatic(req, res, url) {
   fs.createReadStream(file).pipe(res);
 }
 
+const DEFAULT_INGEST_INTERVAL_SECONDS = 300;
+
+// Periodic ingest inside the server: Thunderbird's folders -> index +
+// archive, then the JMAP view catches up. Runs never overlap.
+function startIngestLoop(store) {
+  const intervalSeconds = config.ingestIntervalSeconds ?? DEFAULT_INGEST_INTERVAL_SECONDS;
+  if (intervalSeconds <= 0) {
+    console.log('Ingest inside the server is off (ingestIntervalSeconds <= 0).');
+    return;
+  }
+  if (!archiveStore.isInitialized()) {
+    console.log('Archive not initialized (npm run archive:init); ingest inside the server is off.');
+    return;
+  }
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    const started = Date.now();
+    try {
+      const totals = await runIngest({ quiet: true });
+      const added = await store.syncFromArchive();
+      if (totals.parsed > 0 || added > 0 || totals.changes.length > 0 || totals.deferred > 0) {
+        console.log(
+          `[ingest] ${totals.parsed} parsed, ${totals.archived} archived, `
+          + `${added} new in the client, `
+          + `${totals.changes.length} Thunderbird change(s), ${totals.deferred} deferred `
+          + `(${((Date.now() - started) / 1000).toFixed(1)} s)`,
+        );
+      }
+    } catch (err) {
+      console.error('[ingest] failed:', err);
+    } finally {
+      running = false;
+    }
+  };
+  tick();
+  setInterval(tick, intervalSeconds * 1000);
+  console.log(`Ingest runs inside the server every ${intervalSeconds} s.`);
+}
+
 async function main() {
   if (!config.jmapUser || !config.jmapPassword) {
     throw new Error('Set jmapUser and jmapPassword in the config before starting the JMAP server.');
@@ -374,6 +421,7 @@ async function main() {
   const port = config.jmapPort || 8790;
   server.listen(port, '127.0.0.1', () => {
     console.log(`JMAP spike listening on http://localhost:${port}/ (call log: ${callLogPath})`);
+    startIngestLoop(store);
   });
 }
 

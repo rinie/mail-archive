@@ -111,9 +111,15 @@ function readTail(mboxPath, startOffset, currentSize) {
 // are null until `npm run archive:init` has run once; until then mail is
 // indexed but not archived (the initial import picks it up anyway, since it
 // scans every Thunderbird folder in full).
+// A file Thunderbird wrote to within this many seconds may still be
+// mid-write (a POP3 download or a compaction in progress).
+const DEFAULT_SETTLE_SECONDS = 10;
+
 async function ingestOneFile(connection, mboxPath, ctx = {}) {
-  const currentSize = fs.statSync(mboxPath).size;
+  const { size: currentSize, mtimeMs } = fs.statSync(mboxPath);
   if (currentSize === 0) return { parsed: 0, archived: 0, fallback: false };
+  const settleMs = (config.ingestSettleSeconds ?? DEFAULT_SETTLE_SECONDS) * 1000;
+  const recentlyWritten = Date.now() - mtimeMs < settleMs;
 
   const state = await getIngestState(connection, mboxPath);
   const fallback = needsCompactionFallback(mboxPath, state);
@@ -121,6 +127,14 @@ async function ingestOneFile(connection, mboxPath, ctx = {}) {
 
   if (startOffset >= currentSize) {
     return { parsed: 0, archived: 0, fallback };
+  }
+  // A full rescan of a file that is still being written (typically a
+  // compaction) waits for the next run: a half-written file would make
+  // messages look moved or deleted.
+  if (startOffset === 0 && recentlyWritten) {
+    return {
+      parsed: 0, archived: 0, fallback, deferred: true,
+    };
   }
 
   // A scan from offset 0 sees the whole file, so whatever its previous
@@ -133,6 +147,14 @@ async function ingestOneFile(connection, mboxPath, ctx = {}) {
   const buffer = readTail(mboxPath, startOffset, currentSize);
   const rawMessages = splitMboxMessages(buffer, startOffset);
   const folder = labelStore.folderLabel(mboxPath);
+
+  // New mail appended moments ago: the last message may still be arriving.
+  // Leave it for the next run (ingest_state stops at its start), so a
+  // half-written message is never archived.
+  let endOffset = currentSize;
+  if (recentlyWritten && !fullScan && rawMessages.length > 0) {
+    endOffset = rawMessages.pop().offset;
+  }
 
   // Location entries are collected here and flushed once at the end rather
   // than written per message -- a per-message shard rewrite would be
@@ -213,11 +235,13 @@ async function ingestOneFile(connection, mboxPath, ctx = {}) {
   }
 
   await setIngestState(connection, mboxPath, {
-    lastOffset: currentSize,
+    lastOffset: endOffset,
     fileSizeAtRun: currentSize,
   });
 
-  return { parsed: parsedCount, archived, fallback };
+  return {
+    parsed: parsedCount, archived, fallback, deferred: endOffset !== currentSize,
+  };
 }
 
 // Classifies messages that vanished from a Thunderbird folder during this
@@ -257,7 +281,9 @@ function recordDisappearances(ctx, mboxFiles, { now = new Date() } = {}) {
   return rows;
 }
 
-async function runIngest() {
+// `quiet`: only report folders where something happened (for the server's
+// periodic runs). Returns totals for the run.
+async function runIngest({ quiet = false } = {}) {
   const connection = await getConnection(config.dbPath);
   const mboxFiles = discoverMboxFiles(config.mailRootDir);
 
@@ -274,25 +300,37 @@ async function runIngest() {
     disappeared: [],
   };
 
-  console.log(`Discovered ${mboxFiles.length} mbox file(s) under ${config.mailRootDir}`);
+  if (!quiet) {
+    console.log(`Discovered ${mboxFiles.length} mbox file(s) under ${config.mailRootDir}`);
+  }
 
+  const totals = {
+    parsed: 0, archived: 0, deferred: 0, changes: [],
+  };
   for (let i = 0; i < mboxFiles.length; i += 1) {
     const mboxPath = mboxFiles[i];
     // eslint-disable-next-line no-await-in-loop
     const result = await ingestOneFile(connection, mboxPath, ctx);
+    totals.parsed += result.parsed;
+    totals.archived += result.archived;
+    if (result.deferred) totals.deferred += 1;
     const scope = result.fallback ? 'rescanned' : 'parsed';
-    const note = result.fallback ? ' (compaction fallback: full rescan)' : '';
-    console.log(
-      `${mboxPath}: ${scope} ${result.parsed} message(s), archived ${result.archived} new${note}`,
-    );
+    const note = (result.fallback ? ' (compaction fallback: full rescan)' : '')
+      + (result.deferred ? ' (still being written: rest deferred to the next run)' : '');
+    if (!quiet || result.parsed > 0 || result.deferred) {
+      console.log(
+        `${mboxPath}: ${scope} ${result.parsed} message(s), archived ${result.archived} new${note}`,
+      );
+    }
   }
 
   if (archive) {
-    const changes = recordDisappearances(ctx, mboxFiles);
-    changes.forEach((change) => {
+    totals.changes = recordDisappearances(ctx, mboxFiles);
+    totals.changes.forEach((change) => {
       console.log(`Thunderbird ${change.change}: ${change.message_id} from ${change.tb_folder}`);
     });
   }
+  return totals;
 }
 
 // Automatic partitioning used to run here after ingest; it's retired in

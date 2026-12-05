@@ -1,9 +1,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { DuckDBInstance } = require('@duckdb/node-api');
 const { simpleParser } = require('mailparser');
 const config = require('../configLoader');
+const { openConnection } = require('../duckdbClient');
 const archiveStore = require('../ingest/archiveStore');
 const labelStore = require('../ingest/labelStore');
 const { readCsv, writeCsvAtomic } = require('../ingest/csvUtil');
@@ -131,21 +131,36 @@ function readHeaderText(fds, filePath, offset, length) {
   return end === -1 ? text : text.slice(0, end);
 }
 
-async function loadMetadata(dbPath) {
-  const instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
-  const connection = await instance.connect();
-  const reader = await connection.runAndReadAll(
-    `SELECT message_id, date_utc, from_addr, to_addr, subject, has_attachments,
+const METADATA_CHUNK = 500;
+const sqlString = (value) => `'${String(value).replace(/'/g, "''")}'`;
+
+// List metadata from the index, for all messages or just `messageIds`.
+async function loadMetadata(connection, messageIds = null) {
+  const byMessageId = new Map();
+  const chunks = [];
+  if (messageIds === null) {
+    chunks.push(null);
+  } else {
+    for (let i = 0; i < messageIds.length; i += METADATA_CHUNK) {
+      chunks.push(messageIds.slice(i, i + METADATA_CHUNK));
+    }
+  }
+  // eslint-disable-next-line no-restricted-syntax
+  for (const chunk of chunks) {
+    const where = chunk ? `WHERE message_id IN (${chunk.map(sqlString).join(', ')})` : '';
+    // eslint-disable-next-line no-await-in-loop
+    const reader = await connection.runAndReadAll(
+      `SELECT message_id, date_utc, from_addr, to_addr, subject, has_attachments,
             COALESCE(substr(body_text, 1, 400), regexp_replace(regexp_replace(regexp_replace(
               substr(body_html, 1, 20000),
               '(?is)<(style|script|head)\\b.*?</(style|script|head)>', ' ', 'g'),
               '(?is)<(style|script|head)\\b.*$', ' ', 'g'),
               '<[^>]*>', ' ', 'g')) AS preview
-     FROM messages`,
-  );
-  const byMessageId = new Map();
-  reader.getRowObjectsJS().forEach((row) => byMessageId.set(row.message_id, row));
-  return { connection, byMessageId };
+       FROM messages ${where}`,
+    );
+    reader.getRowObjectsJS().forEach((row) => byMessageId.set(row.message_id, row));
+  }
+  return byMessageId;
 }
 
 class JmapStore {
@@ -161,6 +176,7 @@ class JmapStore {
     this.version = 0;
     this.changeLog = [];
     this.connection = null;
+    this.catalogCount = 0;
   }
 
   get state() {
@@ -169,8 +185,10 @@ class JmapStore {
 
   async load() {
     const catalog = archiveStore.loadCatalogEntries();
-    const { connection, byMessageId } = await loadMetadata(config.dbPath);
-    this.connection = connection;
+    // A connection on the process-wide DuckDB instance (duckdbClient.js),
+    // shared with the ingest that runs inside the server.
+    this.connection = await openConnection(config.dbPath);
+    const byMessageId = await loadMetadata(this.connection);
 
     this.labels = labelStore.loadLabels('client');
     this.labelsStamp = labelStore.labelEventsStamp();
@@ -181,10 +199,19 @@ class JmapStore {
     });
 
     this.buildMailboxes();
+    this.addCatalogEntries(catalog, byMessageId);
+    this.catalogCount = catalog.length;
+    this.rebuildVisible();
+    this.recountMailboxes();
+    return this;
+  }
 
+  // Builds Email objects for catalog entries; returns their ids.
+  addCatalogEntries(entries, byMessageId) {
+    const ids = [];
     const fds = new Map();
     try {
-      catalog.forEach((entry) => {
+      entries.forEach((entry) => {
         const filePath = path.join(config.archiveDir, entry.archiveFile);
         const headerText = readHeaderText(fds, filePath, entry.byteOffset, entry.byteLength);
         const keywords = keywordsFromHeaders(headerText);
@@ -219,13 +246,30 @@ class JmapStore {
           size: entry.byteLength,
         };
         this.allEmails.set(email.id, email);
+        ids.push(email.id);
       });
     } finally {
       fds.forEach((fd) => fs.closeSync(fd));
     }
-    this.rebuildVisible();
-    this.recountMailboxes();
-    return this;
+    return ids;
+  }
+
+  // After an ingest run: adds messages appended to the archive since we
+  // last looked (catalog.csv is append-only) and picks up label changes.
+  // Returns how many emails were added.
+  async syncFromArchive() {
+    const entries = archiveStore.loadCatalogEntries();
+    const fresh = entries.slice(this.catalogCount);
+    if (fresh.length === 0) {
+      this.refreshLabelsIfChanged();
+      return 0;
+    }
+    const byMessageId = await loadMetadata(this.connection, fresh.map((e) => e.messageId));
+    const createdIds = this.addCatalogEntries(fresh, byMessageId);
+    this.catalogCount = entries.length;
+    this.searchCache.clear();
+    this.refreshLabelsIfChanged({ force: true, createdIds });
+    return createdIds.length;
   }
 
   buildMailboxes() {
@@ -296,9 +340,9 @@ class JmapStore {
 
   // Picks up label changes appended since we last looked: ingest seeing a
   // Thunderbird move or deletion, or hiddenMail.js un-hiding a message.
-  refreshLabelsIfChanged() {
+  refreshLabelsIfChanged({ force = false, createdIds = [] } = {}) {
     const stamp = labelStore.labelEventsStamp();
-    if (stamp === this.labelsStamp) return;
+    if (!force && stamp === this.labelsStamp) return;
     const wasVisible = new Set(this.emails.keys());
     this.labels = labelStore.loadLabels('client');
     this.labelsStamp = stamp;
@@ -317,7 +361,11 @@ class JmapStore {
       }
     });
     this.rebuildVisible();
-    this.commitChanges({ emailIds: changed, mailboxIds: Array.from(touched) });
+    this.commitChanges({
+      emailIds: Array.from(new Set([...changed, ...createdIds])),
+      mailboxIds: Array.from(touched),
+      createdIds,
+    });
   }
 
   // Email/set destroy: hide instead of deleting -- the archive never
@@ -414,10 +462,12 @@ class JmapStore {
   }
 
   // Records a new state for /changes and push, and refreshes the counts.
-  commitChanges({ emailIds, mailboxIds = [] }) {
+  commitChanges({ emailIds, mailboxIds = [], createdIds = [] }) {
     if (emailIds.length === 0) return;
     this.version += 1;
-    this.changeLog.push({ version: this.version, emailIds, mailboxIds });
+    this.changeLog.push({
+      version: this.version, emailIds, mailboxIds, createdIds,
+    });
     this.recountMailboxes();
   }
 
@@ -429,11 +479,17 @@ class JmapStore {
     if (boot !== this.bootId || !Number.isInteger(since) || since > this.version) return null;
     const emailIds = new Set();
     const mailboxIds = new Set();
+    const createdIds = new Set();
     this.changeLog.filter((change) => change.version > since).forEach((change) => {
       change.emailIds.forEach((id) => emailIds.add(id));
       change.mailboxIds.forEach((id) => mailboxIds.add(id));
+      change.createdIds.forEach((id) => createdIds.add(id));
     });
-    return { emailIds: Array.from(emailIds), mailboxIds: Array.from(mailboxIds) };
+    return {
+      emailIds: Array.from(emailIds),
+      mailboxIds: Array.from(mailboxIds),
+      createdIds: Array.from(createdIds),
+    };
   }
 
   // Message-IDs whose subject or body contains `term` (case-insensitive).
