@@ -27,7 +27,8 @@ const {
 // in another), `deleted` (gone from every Thunderbird folder) or, later,
 // `trimmed`. A deleted message also gets the TB_DELETED_LABEL, so a client
 // can show it apart (and restore it by removing that label) while the
-// archive keeps it either way.
+// archive keeps it either way. Labels starting with ":" are such system
+// markers, never folders (a colon can't occur in a Windows folder name).
 
 const LABEL_COLUMNS = ['content_hash', 'label'];
 const EVENT_COLUMNS = ['at', 'content_hash', 'label', 'op', 'source'];
@@ -37,6 +38,10 @@ const TB_CHANGE_COLUMNS = [
 // The colon can't occur in a Thunderbird folder name on Windows, so this
 // can never collide with a folder label.
 const TB_DELETED_LABEL = ':thunderbird-deleted';
+// Set when the user empties Trash or permanently deletes in a client: the
+// message disappears from every client view but stays in the archive, and
+// removing the label (see hiddenMail.js) brings it back.
+const HIDDEN_LABEL = ':hidden';
 
 function labelsPath() {
   return path.join(config.archiveDir, 'labels.csv');
@@ -157,6 +162,7 @@ function appendTbChanges(rows) {
 
 module.exports = {
   TB_DELETED_LABEL,
+  HIDDEN_LABEL,
   labelsPath,
   labelEventsPath,
   tbChangesPath,

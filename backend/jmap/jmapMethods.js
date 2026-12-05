@@ -496,15 +496,25 @@ function emailSet(store, args) {
       notUpdated[id] = { type: err.type || 'invalidPatch', description: err.message };
     }
   });
+  // Destroy (empty Trash, permanent delete) hides instead: gone for every
+  // client, kept in the archive with a HIDDEN_LABEL event.
+  const destroyed = [];
+  const notDestroyed = {};
+  (args.destroy || []).forEach((id) => {
+    const email = store.emails.get(id);
+    if (!email) {
+      notDestroyed[id] = { type: 'notFound' };
+      return;
+    }
+    store.hideEmail(email).forEach((m) => touchedMailboxes.add(m));
+    destroyed.push(id);
+    changedIds.push(id);
+  });
   if (keywordsChanged) store.saveKeywords();
   store.commitChanges({ emailIds: changedIds, mailboxIds: Array.from(touchedMailboxes) });
   const notCreated = {};
   Object.keys(args.create || {}).forEach((key) => {
     notCreated[key] = { type: 'forbidden', description: 'The archive is read-only' };
-  });
-  const notDestroyed = {};
-  (args.destroy || []).forEach((id) => {
-    notDestroyed[id] = { type: 'forbidden', description: 'The archive never forgets' };
   });
   return {
     accountId: ACCOUNT_ID,
@@ -512,7 +522,7 @@ function emailSet(store, args) {
     newState: store.state,
     created: null,
     updated,
-    destroyed: null,
+    destroyed: destroyed.length > 0 ? destroyed : null,
     notCreated,
     notUpdated,
     notDestroyed,
@@ -537,28 +547,43 @@ function threadGet(store, args) {
 
 // ---- */changes ----
 
+// `pick` returns { created, updated, destroyed } ids for the type asked.
 function changes(store, args, pick) {
   checkAccount(args);
   const since = store.changedSince(args.sinceState);
   if (since === null) throw new MethodError('cannotCalculateChanges');
-  const updated = pick(since);
+  const { created = [], updated = [], destroyed = [] } = pick(since);
   return {
     accountId: ACCOUNT_ID,
     oldState: args.sinceState,
     newState: store.state,
     hasMoreChanges: false,
-    created: [],
+    created,
     updated,
-    destroyed: [],
+    destroyed,
+  };
+}
+
+// Emails changed since a state: hidden ones now count as destroyed; one
+// that became visible again (un-hidden) is reported as updated, which
+// makes a client fetch it.
+function splitByVisibility(store, emailIds) {
+  return {
+    updated: emailIds.filter((id) => store.emails.has(id)),
+    destroyed: emailIds.filter((id) => !store.emails.has(id)),
   };
 }
 
 function emailChanges(store, args) {
-  return changes(store, args, (since) => since.emailIds);
+  return changes(store, args, (since) => splitByVisibility(store, since.emailIds));
 }
 
 function threadChanges(store, args) {
-  return changes(store, args, (since) => since.emailIds.map((id) => `T${id.slice(1)}`));
+  const toThread = (ids) => ids.map((id) => `T${id.slice(1)}`);
+  return changes(store, args, (since) => {
+    const split = splitByVisibility(store, since.emailIds);
+    return { updated: toThread(split.updated), destroyed: toThread(split.destroyed) };
+  });
 }
 
 function mailboxChanges(store, args) {
@@ -567,9 +592,10 @@ function mailboxChanges(store, args) {
   const result = changes(store, args, (since) => {
     const mailboxIds = new Set(since.mailboxIds.filter((id) => store.mailboxes.has(id)));
     since.emailIds.forEach((id) => {
-      Object.keys(store.emails.get(id).mailboxIds).forEach((m) => mailboxIds.add(m));
+      const email = store.emails.get(id);
+      if (email) Object.keys(email.mailboxIds).forEach((m) => mailboxIds.add(m));
     });
-    return Array.from(mailboxIds);
+    return { updated: Array.from(mailboxIds) };
   });
   return {
     ...result,
