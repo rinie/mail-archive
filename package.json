@@ -11,7 +11,8 @@
     "unpartition": "node backend/ingest/unpartitionMbox.js",
     "server": "node backend/server.js",
     "lint": "eslint .",
-    "jmap": "node backend/jmap/jmapServer.js"
+    "jmap": "node backend/jmap/jmapServer.js",
+    "hidden": "node backend/ingest/hiddenMail.js"
   },
   "dependencies": {
     "@duckdb/node-api": "1.5.5-r.1",

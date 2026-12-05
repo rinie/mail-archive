@@ -493,9 +493,16 @@ labels without overwriting each other, and the history is kept.
   regaining Inbox after a compaction rescan or an index rebuild, a
   Thunderbird deletion landing in "Deleted in Thunderbird", restore to
   Archive; earlier smoke checks still pass.
-- Open: what "empty Trash" (`Email/set destroy`) should mean -- currently
-  refused, since the archive never forgets; a hidden label is an option.
-  Ingest and the JMAP server can't have `mail.duckdb` open at the same
+- **Empty Trash = hidden label (decided 2026-12-05).** `Email/set destroy`
+  (Bulwark's "empty Trash" and permanent delete) adds the `:hidden` label
+  instead of deleting: for the client the email is destroyed (not in any
+  list or search, `Email/get` -> notFound, `Email/changes` -> destroyed),
+  the archive keeps it, and `label_events.csv` records when. `npm run
+  hidden -- list` shows hidden mail; `npm run hidden -- unhide <Message-ID
+  | hash prefix | email id>` brings one back (a running server picks it up
+  on its next request). Tested via JMAP (`#destroy` back-reference, as
+  Bulwark sends it) and with Bulwark's own "Prullenbak legen" button.
+- Open: Ingest and the JMAP server can't have `mail.duckdb` open at the same
   time (DuckDB locks the file across processes); run ingest from inside
   the server process, or open the index only briefly, before daily use.
 

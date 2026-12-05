@@ -26,6 +26,10 @@ const { MethodError } = require('./jmapErrors');
 //   X-Mozilla-Status Thunderbird had written when the message was archived;
 //   changes made in the client are kept in archive/keywords.csv and never
 //   written back to Thunderbird.
+// - Emptying Trash / permanent delete (Email/set destroy) adds the
+//   HIDDEN_LABEL: to the client the email is destroyed, the archive keeps
+//   it (allEmails holds every archived email; emails/emailList only the
+//   visible ones).
 // - Threads: one email per thread for now (References/In-Reply-To are not
 //   indexed yet).
 
@@ -146,6 +150,7 @@ async function loadMetadata(dbPath) {
 
 class JmapStore {
   constructor() {
+    this.allEmails = new Map();
     this.emails = new Map();
     this.emailList = [];
     this.mailboxes = new Map();
@@ -213,13 +218,12 @@ class JmapStore {
           hasAttachment: Boolean(meta.has_attachments),
           size: entry.byteLength,
         };
-        this.emails.set(email.id, email);
-        this.emailList.push(email);
+        this.allEmails.set(email.id, email);
       });
     } finally {
       fds.forEach((fd) => fs.closeSync(fd));
     }
-    this.emailList.sort((a, b) => b.sortTime - a.sortTime);
+    this.rebuildVisible();
     this.recountMailboxes();
     return this;
   }
@@ -233,7 +237,7 @@ class JmapStore {
     };
     SYSTEM_LABELS.forEach(addWithAncestors);
     this.labels.map.forEach((set) => set.forEach((label) => {
-      if (label !== labelStore.TB_DELETED_LABEL) addWithAncestors(label);
+      if (!label.startsWith(':')) addWithAncestors(label);
     }));
     Array.from(labels).sort().forEach((label) => {
       const segments = label.split('/');
@@ -274,25 +278,57 @@ class JmapStore {
 
   // Picks up label changes ingest appended since we last looked (a
   // Thunderbird move or deletion while the server runs).
+  isHidden(email) {
+    return this.labels.has(email.hash, labelStore.HIDDEN_LABEL);
+  }
+
+  // emails/emailList = the archived emails a client may see, newest first.
+  rebuildVisible() {
+    this.emails = new Map();
+    this.emailList = [];
+    this.allEmails.forEach((email) => {
+      if (this.isHidden(email)) return;
+      this.emails.set(email.id, email);
+      this.emailList.push(email);
+    });
+    this.emailList.sort((a, b) => b.sortTime - a.sortTime);
+  }
+
+  // Picks up label changes appended since we last looked: ingest seeing a
+  // Thunderbird move or deletion, or hiddenMail.js un-hiding a message.
   refreshLabelsIfChanged() {
     const stamp = labelStore.labelEventsStamp();
     if (stamp === this.labelsStamp) return;
+    const wasVisible = new Set(this.emails.keys());
     this.labels = labelStore.loadLabels('client');
     this.labelsStamp = stamp;
     this.buildMailboxes();
     const changed = [];
     const touched = new Set();
-    this.emailList.forEach((email) => {
+    this.allEmails.forEach((email) => {
       const next = this.mailboxIdsFor(email.hash);
       const before = Object.keys(email.mailboxIds).sort().join();
-      if (before !== Object.keys(next).sort().join()) {
+      const visibilityChanged = wasVisible.has(email.id) === this.isHidden(email);
+      if (before !== Object.keys(next).sort().join() || visibilityChanged) {
         Object.keys(email.mailboxIds).forEach((id) => touched.add(id));
         Object.keys(next).forEach((id) => touched.add(id));
         email.mailboxIds = next; // eslint-disable-line no-param-reassign
         changed.push(email.id);
       }
     });
+    this.rebuildVisible();
     this.commitChanges({ emailIds: changed, mailboxIds: Array.from(touched) });
+  }
+
+  // Email/set destroy: hide instead of deleting -- the archive never
+  // forgets. Returns the mailboxes the email was in.
+  hideEmail(email) {
+    const mailboxIds = Object.keys(email.mailboxIds);
+    this.labels.add(email.hash, labelStore.HIDDEN_LABEL);
+    this.labels.save();
+    this.labelsStamp = labelStore.labelEventsStamp();
+    this.rebuildVisible();
+    return mailboxIds;
   }
 
   // Applies a client's new mailboxIds for an email as label changes.
