@@ -44,18 +44,37 @@ function toTimestampParam(date) {
   return date ? timestampValue(BigInt(date.getTime()) * 1000n) : null;
 }
 
+// One DuckDB instance per process: DuckDB locks the database file across
+// processes, so everything that needs mail.duckdb in a running server
+// (ingest and the JMAP server's reads) shares this instance.
+let instancePromise = null;
 let connectionPromise = null;
 
-async function getConnection(dbPath) {
-  if (!connectionPromise) {
-    connectionPromise = (async () => {
+async function getInstance(dbPath) {
+  if (!instancePromise) {
+    instancePromise = (async () => {
       const instance = await DuckDBInstance.create(dbPath);
       const connection = await instance.connect();
       await connection.run(SCHEMA_SQL);
-      return connection;
+      return instance;
     })();
+  }
+  return instancePromise;
+}
+
+// The shared connection ingest writes through.
+async function getConnection(dbPath) {
+  if (!connectionPromise) {
+    connectionPromise = getInstance(dbPath).then((instance) => instance.connect());
   }
   return connectionPromise;
 }
 
-module.exports = { getConnection, toTimestampParam };
+// An extra connection on the same instance (e.g. for the JMAP server's
+// searches), so its reads don't interleave with ingest's writes on one
+// connection; DuckDB isolates connections with MVCC.
+async function openConnection(dbPath) {
+  return (await getInstance(dbPath)).connect();
+}
+
+module.exports = { getConnection, openConnection, toTimestampParam };

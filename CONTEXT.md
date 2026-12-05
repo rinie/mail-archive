@@ -502,9 +502,30 @@ labels without overwriting each other, and the history is kept.
   | hash prefix | email id>` brings one back (a running server picks it up
   on its next request). Tested via JMAP (`#destroy` back-reference, as
   Bulwark sends it) and with Bulwark's own "Prullenbak legen" button.
-- Open: Ingest and the JMAP server can't have `mail.duckdb` open at the same
-  time (DuckDB locks the file across processes); run ingest from inside
-  the server process, or open the index only briefly, before daily use.
+- **Ingest runs inside the JMAP server (done).** DuckDB locks
+  `mail.duckdb` across processes, so `duckdbClient.js` keeps one instance
+  per process: ingest writes through the shared connection, the JMAP store
+  reads through its own connection on the same instance. `npm run jmap`
+  runs ingest at startup and every `ingestIntervalSeconds` (default 300,
+  0 = off; runs never overlap), then `syncFromArchive()` adds the new
+  catalog entries and label changes to the in-memory view, reports them as
+  `created` in `Email/changes`, and the EventSource pushes a state change.
+  Bulwark then refreshes by itself.
+- **Half-written mail is never archived.** With ingest on a timer it now
+  runs while Thunderbird writes. If a folder file changed within
+  `ingestSettleSeconds` (default 10), its newest message waits for the
+  next run (`ingest_state` stops at its start), and a full rescan of such
+  a file (a compaction in progress) is postponed entirely, so it can't
+  misreport moves or deletions.
+- Tested on the scratch copy: half a message appended -> held back, nothing
+  archived; completed -> archived whole, verify clean. With the server
+  running (15 s interval): new mail reached the client in ~27 s, as
+  `created`, searchable, pushed over EventSource; Bulwark's unread count
+  updated without a reload; an identical re-delivery archived nothing.
+- Not covered: `npm run server` (the older Observable/websocket frontend)
+  is still a separate process with its own instance, so run either it or
+  `npm run jmap`, not both. CLI `npm run ingest` also needs the JMAP server
+  stopped.
 
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;

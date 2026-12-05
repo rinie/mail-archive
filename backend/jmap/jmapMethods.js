@@ -564,25 +564,32 @@ function changes(store, args, pick) {
   };
 }
 
-// Emails changed since a state: hidden ones now count as destroyed; one
-// that became visible again (un-hidden) is reported as updated, which
-// makes a client fetch it.
-function splitByVisibility(store, emailIds) {
+// Emails changed since a state: newly archived ones are created, hidden
+// ones count as destroyed, the rest (including un-hidden ones, which makes
+// a client fetch them) as updated.
+function splitByVisibility(store, since) {
+  const created = new Set(since.createdIds);
+  const visible = since.emailIds.filter((id) => store.emails.has(id));
   return {
-    updated: emailIds.filter((id) => store.emails.has(id)),
-    destroyed: emailIds.filter((id) => !store.emails.has(id)),
+    created: visible.filter((id) => created.has(id)),
+    updated: visible.filter((id) => !created.has(id)),
+    destroyed: since.emailIds.filter((id) => !store.emails.has(id) && !created.has(id)),
   };
 }
 
 function emailChanges(store, args) {
-  return changes(store, args, (since) => splitByVisibility(store, since.emailIds));
+  return changes(store, args, (since) => splitByVisibility(store, since));
 }
 
 function threadChanges(store, args) {
   const toThread = (ids) => ids.map((id) => `T${id.slice(1)}`);
   return changes(store, args, (since) => {
-    const split = splitByVisibility(store, since.emailIds);
-    return { updated: toThread(split.updated), destroyed: toThread(split.destroyed) };
+    const split = splitByVisibility(store, since);
+    return {
+      created: toThread(split.created),
+      updated: toThread(split.updated),
+      destroyed: toThread(split.destroyed),
+    };
   });
 }
 
