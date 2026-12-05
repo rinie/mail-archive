@@ -433,6 +433,42 @@ and `archive/`.
   as `moved`/`deleted`, labels updated, the deleted message still readable
   from the archive, a repeat ingest a no-op, verify clean.
 
+**Step 5 (Bulwark/JMAP spike) result: it works.** `backend/jmap/`
+(`npm run jmap`) is a minimal JMAP server over the archive: session with
+Basic auth, method calls with back-references, Mailbox/get|query|changes,
+Email/query|get|set|changes, Thread/get|changes, SearchSnippet/get,
+Identity/get, EmailSubmission/get|query (always empty), blob downloads (raw
+message without the mbox envelope, bodies, attachments), an EventSource
+channel, and the Bulwark Lite bundle served from the same origin with a
+generated `/config.json`, so no CORS. Bound to 127.0.0.1.
+- Data mapping: one archived message = one Email (id from its content
+  hash); labels = Mailboxes (folder tree via `parentId`, roles for
+  Inbox/Sent/Junk/...), plus a virtual "Deleted in Thunderbird" mailbox fed
+  by `tb_changes.csv`; list metadata (subject, from, date, preview) from
+  `mail.duckdb`, bodies parsed from the archive on demand. Keywords start
+  from the archived `X-Mozilla-Status`; changes made in Bulwark go to
+  `archive/keywords.csv` (never back to Thunderbird) and survive restarts.
+- Bulwark Lite 1.22.2 (release zip, SHA-256 checked) against a scratch copy
+  of the real archive: login (it tries Stalwart's `POST /api/auth`, gets 404,
+  falls back to Basic), Inbox with 4,678 messages and unread counts, the
+  full folder tree, search across all folders and years, HTML mail from
+  2026 and a 2007 message with 16 attachments open correctly, opening an
+  unread message marks it read. Every call is logged
+  (`jmap_calls.log`, `jmap_methods_seen.json`); Bulwark needed nothing
+  beyond the methods above.
+- Limits found, i.e. the next real work:
+  - **Archiving (`e`) fails**: "Archive mailbox not found". Gmail-style
+    archive needs an Archive mailbox (role `archive`) and `Email/set` on
+    `mailboxIds` = label edits written to `labels.csv`. Currently refused.
+  - **Threads**: one email per thread; needs `References`/`In-Reply-To`
+    indexed.
+  - **Body structure** is simplified (mailparser flattens MIME): text, html
+    and attachments, no nested parts or `Email/parse`.
+  - Previews still show some HTML entities; sending mail is out of scope
+    (Thunderbird sends).
+- Sync file I/O and in-memory filtering are fine for one local user and
+  ~23k messages; revisit before anything bigger.
+
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
 3) Thunderbird trimming, tested on copies (original / trimmed / restored);
