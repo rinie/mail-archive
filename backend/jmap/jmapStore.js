@@ -8,14 +8,20 @@ const archiveStore = require('../ingest/archiveStore');
 const labelStore = require('../ingest/labelStore');
 const { readCsv, writeCsvAtomic } = require('../ingest/csvUtil');
 const { unwrapEnvelope } = require('../ingest/mboxParser');
+const { MethodError } = require('./jmapErrors');
 
 // In-memory JMAP view of the archive, for the Bulwark spike (read-mostly).
 //
 // - An Email is one archived message (catalog.csv row), id derived from its
 //   content hash. Metadata for lists (subject, from, date, preview) comes
 //   from mail.duckdb; full bodies are parsed from the archive on demand.
-// - A Mailbox is a label from labels.csv (a Thunderbird folder), plus a
-//   virtual "Deleted in Thunderbird" mailbox fed by tb_changes.csv.
+// - A Mailbox is a label (labelStore.js: labels.csv + label_events.csv):
+//   Thunderbird folders, the always-present Inbox, Archive and Trash, and
+//   a "Deleted in Thunderbird" mailbox for messages carrying
+//   TB_DELETED_LABEL (shown only there, so they don't clutter folders).
+//   Moving an email between mailboxes in the client (archive, move, trash)
+//   is a label change, appended to label_events.csv with source "client";
+//   nothing moves on disk and nothing goes back to Thunderbird.
 // - Keywords ($seen, $flagged, $answered, $forwarded) start from the
 //   X-Mozilla-Status Thunderbird had written when the message was archived;
 //   changes made in the client are kept in archive/keywords.csv and never
@@ -32,8 +38,12 @@ const ROLE_BY_LABEL = {
   trash: 'trash',
   junk: 'junk',
   templates: 'templates',
+  archive: 'archive',
   archives: 'archive',
 };
+// Mailboxes a Gmail-style client expects even when empty: Bulwark's "e"
+// needs a mailbox with role archive, Delete needs one with role trash.
+const SYSTEM_LABELS = ['Inbox', 'Archive', 'Trash'];
 const MOZ_FLAG_KEYWORDS = [
   [0x0001, '$seen'],
   [0x0002, '$answered'],
@@ -157,21 +167,15 @@ class JmapStore {
     const { connection, byMessageId } = await loadMetadata(config.dbPath);
     this.connection = connection;
 
-    const labelsByHash = new Map();
-    readCsv(labelStore.labelsPath()).forEach((row) => {
-      if (!labelsByHash.has(row.content_hash)) labelsByHash.set(row.content_hash, []);
-      labelsByHash.get(row.content_hash).push(row.label);
-    });
-    const deletedHashes = new Set(readCsv(labelStore.tbChangesPath())
-      .filter((row) => row.change === 'deleted')
-      .map((row) => row.content_hash));
+    this.labels = labelStore.loadLabels('client');
+    this.labelsStamp = labelStore.labelEventsStamp();
 
     readCsv(keywordsPath()).forEach((row) => {
       if (!this.overrides.has(row.content_hash)) this.overrides.set(row.content_hash, {});
       this.overrides.get(row.content_hash)[row.keyword] = row.value === '1';
     });
 
-    this.buildMailboxes(labelsByHash);
+    this.buildMailboxes();
 
     const fds = new Map();
     try {
@@ -189,14 +193,7 @@ class JmapStore {
 
         const meta = byMessageId.get(entry.messageId) || {};
         const date = meta.date_utc instanceof Date ? meta.date_utc : envelopeDate(headerText);
-        const mailboxIds = {};
-        if (deletedHashes.has(entry.contentHash)) {
-          mailboxIds[TB_DELETED_MAILBOX_ID] = true;
-        } else {
-          (labelsByHash.get(entry.contentHash) || []).forEach((label) => {
-            mailboxIds[mailboxIdFor(label)] = true;
-          });
-        }
+        const mailboxIds = this.mailboxIdsFor(entry.contentHash);
 
         const email = {
           id: emailIdFor(entry.contentHash),
@@ -227,11 +224,16 @@ class JmapStore {
     return this;
   }
 
-  buildMailboxes(labelsByHash) {
+  buildMailboxes() {
+    this.mailboxes = new Map();
     const labels = new Set();
-    labelsByHash.forEach((list) => list.forEach((label) => {
+    const addWithAncestors = (label) => {
       const segments = label.split('/');
       segments.forEach((_, i) => labels.add(segments.slice(0, i + 1).join('/')));
+    };
+    SYSTEM_LABELS.forEach(addWithAncestors);
+    this.labels.map.forEach((set) => set.forEach((label) => {
+      if (label !== labelStore.TB_DELETED_LABEL) addWithAncestors(label);
     }));
     Array.from(labels).sort().forEach((label) => {
       const segments = label.split('/');
@@ -240,6 +242,7 @@ class JmapStore {
       const role = segments.length === 1 ? ROLE_BY_LABEL[name.toLowerCase()] || null : null;
       this.mailboxes.set(mailboxIdFor(label), {
         id: mailboxIdFor(label),
+        label,
         name,
         parentId: parent ? mailboxIdFor(parent) : null,
         role,
@@ -248,11 +251,87 @@ class JmapStore {
     });
     this.mailboxes.set(TB_DELETED_MAILBOX_ID, {
       id: TB_DELETED_MAILBOX_ID,
+      label: labelStore.TB_DELETED_LABEL,
       name: 'Deleted in Thunderbird',
       parentId: null,
       role: null,
       sortOrder: 100,
     });
+  }
+
+  // Mailboxes an email is shown in: its labels, or only "Deleted in
+  // Thunderbird" while it carries TB_DELETED_LABEL.
+  mailboxIdsFor(hash) {
+    if (this.labels.has(hash, labelStore.TB_DELETED_LABEL)) {
+      return { [TB_DELETED_MAILBOX_ID]: true };
+    }
+    const mailboxIds = {};
+    this.labels.labelsOf(hash).forEach((label) => {
+      mailboxIds[mailboxIdFor(label)] = true;
+    });
+    return mailboxIds;
+  }
+
+  // Picks up label changes ingest appended since we last looked (a
+  // Thunderbird move or deletion while the server runs).
+  refreshLabelsIfChanged() {
+    const stamp = labelStore.labelEventsStamp();
+    if (stamp === this.labelsStamp) return;
+    this.labels = labelStore.loadLabels('client');
+    this.labelsStamp = stamp;
+    this.buildMailboxes();
+    const changed = [];
+    const touched = new Set();
+    this.emailList.forEach((email) => {
+      const next = this.mailboxIdsFor(email.hash);
+      const before = Object.keys(email.mailboxIds).sort().join();
+      if (before !== Object.keys(next).sort().join()) {
+        Object.keys(email.mailboxIds).forEach((id) => touched.add(id));
+        Object.keys(next).forEach((id) => touched.add(id));
+        email.mailboxIds = next; // eslint-disable-line no-param-reassign
+        changed.push(email.id);
+      }
+    });
+    this.commitChanges({ emailIds: changed, mailboxIds: Array.from(touched) });
+  }
+
+  // Applies a client's new mailboxIds for an email as label changes.
+  // Returns the mailbox ids whose contents changed.
+  setMailboxIds(email, wanted) {
+    const target = new Set(Object.keys(wanted).filter((id) => wanted[id]));
+    if (target.size === 0) {
+      throw new MethodError('invalidProperties', 'An email must be in at least one mailbox');
+    }
+    target.forEach((id) => {
+      if (!this.mailboxes.has(id)) {
+        throw new MethodError('invalidProperties', `Unknown mailbox ${id}`);
+      }
+    });
+    const visible = new Set(Object.keys(email.mailboxIds));
+    if (target.has(TB_DELETED_MAILBOX_ID) && !visible.has(TB_DELETED_MAILBOX_ID)) {
+      throw new MethodError('invalidProperties', 'Only Thunderbird can mark a message deleted');
+    }
+    const labelOf = (id) => this.mailboxes.get(id).label;
+    if (visible.has(TB_DELETED_MAILBOX_ID) && !target.has(TB_DELETED_MAILBOX_ID)) {
+      // Restoring a message deleted in Thunderbird: its labels become
+      // exactly what the client asked for.
+      const keep = new Set(Array.from(target).map(labelOf));
+      this.labels.labelsOf(email.hash)
+        .filter((label) => !keep.has(label))
+        .forEach((label) => this.labels.remove(email.hash, label));
+      keep.forEach((label) => this.labels.add(email.hash, label));
+    } else {
+      visible.forEach((id) => {
+        if (!target.has(id)) this.labels.remove(email.hash, labelOf(id));
+      });
+      target.forEach((id) => {
+        if (!visible.has(id)) this.labels.add(email.hash, labelOf(id));
+      });
+    }
+    this.labels.save();
+    this.labelsStamp = labelStore.labelEventsStamp();
+    email.mailboxIds = this.mailboxIdsFor(email.hash); // eslint-disable-line no-param-reassign
+    return Array.from(new Set([...visible, ...Object.keys(email.mailboxIds)]));
   }
 
   recountMailboxes() {
@@ -288,8 +367,7 @@ class JmapStore {
     email.keywords = { ...keywords }; // eslint-disable-line no-param-reassign
   }
 
-  commitChanges(emailIds) {
-    if (emailIds.length === 0) return;
+  saveKeywords() {
     const rows = [];
     this.overrides.forEach((keywords, hash) => {
       Object.entries(keywords).forEach(([keyword, on]) => {
@@ -297,21 +375,29 @@ class JmapStore {
       });
     });
     writeCsvAtomic(keywordsPath(), KEYWORD_COLUMNS, rows);
+  }
+
+  // Records a new state for /changes and push, and refreshes the counts.
+  commitChanges({ emailIds, mailboxIds = [] }) {
+    if (emailIds.length === 0) return;
     this.version += 1;
-    this.changeLog.push({ version: this.version, emailIds });
+    this.changeLog.push({ version: this.version, emailIds, mailboxIds });
     this.recountMailboxes();
   }
 
-  // Email ids changed since `sinceState`, or null if that can't be
-  // answered (another server run, or unknown state).
+  // { emailIds, mailboxIds } changed since `sinceState`, or null if that
+  // can't be answered (another server run, or unknown state).
   changedSince(sinceState) {
     const [boot, versionText] = String(sinceState || '').split('-');
     const since = Number(versionText);
     if (boot !== this.bootId || !Number.isInteger(since) || since > this.version) return null;
-    const ids = new Set();
-    this.changeLog.filter((change) => change.version > since)
-      .forEach((change) => change.emailIds.forEach((id) => ids.add(id)));
-    return Array.from(ids);
+    const emailIds = new Set();
+    const mailboxIds = new Set();
+    this.changeLog.filter((change) => change.version > since).forEach((change) => {
+      change.emailIds.forEach((id) => emailIds.add(id));
+      change.mailboxIds.forEach((id) => mailboxIds.add(id));
+    });
+    return { emailIds: Array.from(emailIds), mailboxIds: Array.from(mailboxIds) };
   }
 
   // Message-IDs whose subject or body contains `term` (case-insensitive).

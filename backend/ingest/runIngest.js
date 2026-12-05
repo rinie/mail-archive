@@ -11,7 +11,9 @@ const {
   setIngestState,
   needsCompactionFallback,
 } = require('./ingestState');
-const { readLocations, upsertLocations, replaceLocations } = require('./locationIndex');
+const {
+  shardPathFor, readLocations, upsertLocations, replaceLocations,
+} = require('./locationIndex');
 const archiveStore = require('./archiveStore');
 const labelStore = require('./labelStore');
 
@@ -125,6 +127,7 @@ async function ingestOneFile(connection, mboxPath, ctx = {}) {
   // location shard knew about that's no longer here has been moved or
   // deleted in Thunderbird since.
   const fullScan = startOffset === 0;
+  const hadShard = fs.existsSync(shardPathFor(mboxPath));
   const previousIds = fullScan ? new Set(readLocations(mboxPath).keys()) : null;
 
   const buffer = readTail(mboxPath, startOffset, currentSize);
@@ -168,7 +171,18 @@ async function ingestOneFile(connection, mboxPath, ctx = {}) {
     });
 
     if (ctx.archive) {
-      labelStore.addLabel(ctx.labels, message.contentHash, folder);
+      // A folder label is added only when the message newly appears in
+      // that Thunderbird folder -- not on every rescan, or a full rescan
+      // after compaction would put back the Inbox label on everything the
+      // user archived in a client. With no previous shard to compare
+      // against (e.g. a rebuilt index), only labels the message never had
+      // are added, for the same reason.
+      const newToFolder = !fullScan || !previousIds.has(message.messageId);
+      const fresh = fullScan && !hadShard;
+      if (newToFolder && !(fresh && ctx.labels.everHad(message.contentHash, folder))) {
+        ctx.labels.add(message.contentHash, folder);
+        ctx.labels.remove(message.contentHash, labelStore.TB_DELETED_LABEL);
+      }
       arrivals.push({
         raw: rawMessage.raw,
         contentHash: message.contentHash,
@@ -185,7 +199,7 @@ async function ingestOneFile(connection, mboxPath, ctx = {}) {
   let archived = 0;
   if (ctx.archive) {
     archived = archiveStore.appendArrivals(ctx.archive, arrivals).length;
-    labelStore.saveLabels(ctx.labels);
+    ctx.labels.save();
   }
 
   if (fullScan) {
@@ -209,8 +223,9 @@ async function ingestOneFile(connection, mboxPath, ctx = {}) {
 // Classifies messages that vanished from a Thunderbird folder during this
 // run, once every folder has been rescanned: still present in some other
 // folder's shard -> `moved` (and the old folder's label goes); present
-// nowhere -> `deleted` (labels kept, so the archive still knows where it
-// lived). Either way the archive keeps the message.
+// nowhere -> `deleted` (folder labels kept, so the archive still knows
+// where it lived, plus TB_DELETED_LABEL). Either way the archive keeps the
+// message.
 function recordDisappearances(ctx, mboxFiles, { now = new Date() } = {}) {
   if (ctx.disappeared.length === 0) return [];
 
@@ -225,7 +240,8 @@ function recordDisappearances(ctx, mboxFiles, { now = new Date() } = {}) {
     const stillIn = shards
       .filter((shard) => shard.folder !== folder && shard.ids.has(messageId))
       .map((shard) => shard.folder);
-    if (stillIn.length > 0 && hash) labelStore.removeLabel(ctx.labels, hash, folder);
+    if (hash && stillIn.length > 0) ctx.labels.remove(hash, folder);
+    if (hash && stillIn.length === 0) ctx.labels.add(hash, labelStore.TB_DELETED_LABEL);
     return {
       detected_at: now.toISOString(),
       message_id: messageId,
@@ -237,7 +253,7 @@ function recordDisappearances(ctx, mboxFiles, { now = new Date() } = {}) {
   });
 
   labelStore.appendTbChanges(rows);
-  labelStore.saveLabels(ctx.labels);
+  ctx.labels.save();
   return rows;
 }
 
@@ -254,7 +270,7 @@ async function runIngest() {
   }
   const ctx = {
     archive,
-    labels: archive ? labelStore.loadLabels() : null,
+    labels: archive ? labelStore.loadLabels('thunderbird') : null,
     disappeared: [],
   };
 

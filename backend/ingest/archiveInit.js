@@ -32,7 +32,7 @@ async function scanFolder(mboxPath, items, labels) {
       dateMs: message.dateUtc ? message.dateUtc.getTime() : null,
       folder,
     });
-    labelStore.addLabel(labels, message.contentHash, folder);
+    labels.add(message.contentHash, folder);
   }
   return rawMessages.length;
 }
@@ -56,8 +56,7 @@ async function main() {
   }
 
   const archive = archiveStore.buildInitialArchive(items);
-  labels.markDirty();
-  labelStore.saveLabels(labels);
+  labels.saveBaseline();
 
   const perFile = new Map();
   archive.entries.forEach((entry) => {

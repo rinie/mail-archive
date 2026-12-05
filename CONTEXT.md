@@ -469,6 +469,36 @@ generated `/config.json`, so no CORS. Bound to 127.0.0.1.
 - Sync file I/O and in-memory filtering are fine for one local user and
   ~23k messages; revisit before anything bigger.
 
+**Archiving as labels (done).** Labels are an append-only event log:
+`labels.csv` is the snapshot `archive:init` writes, and every change after
+that is appended to `label_events.csv` (`at, content_hash, label, op,
+source`), from ingest (`thunderbird`) or the JMAP server (`client`).
+Current labels = snapshot + events in order. Two processes can change
+labels without overwriting each other, and the history is kept.
+- Ingest adds a folder label only when a message *newly appears* in that
+  Thunderbird folder (not in the folder's previous location shard), and
+  with no previous shard at all (index rebuilt) only labels the message
+  never had. Otherwise a full rescan after compaction would put the Inbox
+  label back on everything archived in the client. A Thunderbird deletion
+  adds `:thunderbird-deleted` (the colon can't occur in a Windows folder
+  name); reappearing in a folder removes it.
+- JMAP: Inbox, Archive and Trash always exist (roles inbox/archive/trash).
+  `Email/set` accepts `mailboxIds` (whole or `mailboxIds/<id>` patches) as
+  label edits; at least one mailbox is required. Moving a message out of
+  "Deleted in Thunderbird" restores it with exactly the requested labels;
+  a client can't put a message *into* it. The server reloads labels when
+  `label_events.csv` changes, so moves seen by ingest show up live.
+- Tested on the scratch copy: archive via API and Bulwark's `e`, Delete
+  -> Trash, persistence across restarts, the archived message *not*
+  regaining Inbox after a compaction rescan or an index rebuild, a
+  Thunderbird deletion landing in "Deleted in Thunderbird", restore to
+  Archive; earlier smoke checks still pass.
+- Open: what "empty Trash" (`Email/set destroy`) should mean -- currently
+  refused, since the archive never forgets; a hidden label is an option.
+  Ingest and the JMAP server can't have `mail.duckdb` open at the same
+  time (DuckDB locks the file across processes); run ingest from inside
+  the server process, or open the index only briefly, before daily use.
+
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
 3) Thunderbird trimming, tested on copies (original / trimmed / restored);

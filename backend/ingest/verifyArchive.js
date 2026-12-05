@@ -6,7 +6,6 @@ const { discoverMboxFiles } = require('./discoverMboxFiles');
 const { splitMboxMessages, contentHash } = require('./mboxParser');
 const archiveStore = require('./archiveStore');
 const labelStore = require('./labelStore');
-const { readCsv } = require('./csvUtil');
 
 // Read-only check of the archive. Never modifies anything (unlike
 // openArchive, it doesn't truncate an uncommitted tail -- it reports it).
@@ -132,8 +131,9 @@ async function main() {
   const checked = checkArchiveFiles(entries, problems);
   const tbTotal = checkThunderbirdCoverage(byHash, problems);
 
-  const labelled = new Set(readCsv(labelStore.labelsPath()).map((row) => row.content_hash));
-  const unlabelled = entries.filter((entry) => !labelled.has(entry.contentHash)).length;
+  const labels = labelStore.loadLabels();
+  const unlabelled = entries.filter((entry) => labels.labelsOf(entry.contentHash).length === 0)
+    .length;
   if (unlabelled > 0) problems.push(`${unlabelled} archived message(s) have no label`);
 
   const indexNote = await checkIndexCoverage(byMessageId, problems);

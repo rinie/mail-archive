@@ -1,26 +1,49 @@
+const fs = require('node:fs');
 const path = require('node:path');
 const config = require('../configLoader');
-const { readCsv, writeCsvAtomic, appendCsvRows } = require('./csvUtil');
+const {
+  readCsv, writeCsvAtomic, appendCsvRows,
+} = require('./csvUtil');
 
-// labels.csv (content_hash,label): the current label set per archived
-// message, keyed by content hash because two different messages can share
-// a Message-ID. Thunderbird folders seed the labels ("Inbox", "AA/Sioen");
-// labels flow one way, from Thunderbird into the archive, never back.
+// Labels: which labels each archived message has, keyed by content hash
+// (two different messages can share a Message-ID).
 //
-// tb_changes.csv: append-only log of what Thunderbird did to messages the
-// archive already holds -- `moved` (gone from a folder but still in another
-// Thunderbird folder), `deleted` (gone from every Thunderbird folder) or,
-// later, `trimmed` (removed by this project after the retention window).
-// The archive keeps every message regardless; this log is how a UI can
-// hide what was deleted in Thunderbird without the archive forgetting it.
+// Two processes change labels: ingest, following what Thunderbird does
+// (a message appears in a folder, moves, is deleted), and the JMAP server,
+// following what the user does in a client (archive, move, trash). So
+// labels are an append-only event log rather than a file either one
+// rewrites -- appends from both never overwrite each other, and the history
+// is kept:
+//
+//   labels.csv        (content_hash,label) snapshot written once by
+//                     `archive:init`
+//   label_events.csv  (at,content_hash,label,op,source) every change since;
+//                     op is add|remove, source is thunderbird|client
+//
+// The current labels are the snapshot with the events applied in order.
+//
+// tb_changes.csv is the separate append-only log of what Thunderbird did to
+// messages the archive already holds: `moved` (gone from a folder but still
+// in another), `deleted` (gone from every Thunderbird folder) or, later,
+// `trimmed`. A deleted message also gets the TB_DELETED_LABEL, so a client
+// can show it apart (and restore it by removing that label) while the
+// archive keeps it either way.
 
 const LABEL_COLUMNS = ['content_hash', 'label'];
+const EVENT_COLUMNS = ['at', 'content_hash', 'label', 'op', 'source'];
 const TB_CHANGE_COLUMNS = [
   'detected_at', 'message_id', 'content_hash', 'tb_folder', 'change', 'new_folder',
 ];
+// The colon can't occur in a Thunderbird folder name on Windows, so this
+// can never collide with a folder label.
+const TB_DELETED_LABEL = ':thunderbird-deleted';
 
 function labelsPath() {
   return path.join(config.archiveDir, 'labels.csv');
+}
+
+function labelEventsPath() {
+  return path.join(config.archiveDir, 'label_events.csv');
 }
 
 function tbChangesPath() {
@@ -36,33 +59,67 @@ function folderLabel(mboxPath) {
     .join('/');
 }
 
-// In-memory label set, written back only when something changed.
+const pairKey = (hash, label) => `${hash}\t${label}`;
+
+// Current labels, plus the changes made since loading that save() appends.
 class LabelSet {
-  constructor(map = new Map()) {
-    this.map = map;
-    this.dirty = false;
+  constructor(source) {
+    this.source = source;
+    this.map = new Map();
+    this.history = new Set();
+    this.pending = [];
+  }
+
+  apply(hash, label, op) {
+    if (!this.map.has(hash)) this.map.set(hash, new Set());
+    if (op === 'add') {
+      this.map.get(hash).add(label);
+    } else {
+      this.map.get(hash).delete(label);
+    }
+    this.history.add(pairKey(hash, label));
+  }
+
+  has(hash, label) {
+    const set = this.map.get(hash);
+    return Boolean(set && set.has(label));
+  }
+
+  labelsOf(hash) {
+    return Array.from(this.map.get(hash) || []);
+  }
+
+  // True if this label was ever on this message, now or in the past.
+  everHad(hash, label) {
+    return this.history.has(pairKey(hash, label));
   }
 
   add(hash, label) {
-    if (!this.map.has(hash)) this.map.set(hash, new Set());
-    const set = this.map.get(hash);
-    if (!set.has(label)) {
-      set.add(label);
-      this.dirty = true;
-    }
+    if (this.has(hash, label)) return false;
+    this.apply(hash, label, 'add');
+    this.pending.push({ hash, label, op: 'add' });
+    return true;
   }
 
   remove(hash, label) {
-    const set = this.map.get(hash);
-    if (set && set.delete(label)) this.dirty = true;
+    if (!this.has(hash, label)) return false;
+    this.apply(hash, label, 'remove');
+    this.pending.push({ hash, label, op: 'remove' });
+    return true;
   }
 
-  markDirty() {
-    this.dirty = true;
+  // Appends the pending changes to label_events.csv.
+  save({ now = new Date() } = {}) {
+    if (this.pending.length === 0) return;
+    const at = now.toISOString();
+    appendCsvRows(labelEventsPath(), EVENT_COLUMNS, this.pending.map((event) => ({
+      at, content_hash: event.hash, label: event.label, op: event.op, source: this.source,
+    })));
+    this.pending = [];
   }
 
-  save() {
-    if (!this.dirty) return;
+  // archive:init only: writes the starting snapshot instead of events.
+  saveBaseline() {
     const rows = [];
     Array.from(this.map.keys()).sort().forEach((hash) => {
       Array.from(this.map.get(hash)).sort().forEach((label) => {
@@ -70,29 +127,28 @@ class LabelSet {
       });
     });
     writeCsvAtomic(labelsPath(), LABEL_COLUMNS, rows);
-    this.dirty = false;
+    this.pending = [];
   }
 }
 
-function loadLabels() {
-  const map = new Map();
-  readCsv(labelsPath()).forEach((row) => {
-    if (!map.has(row.content_hash)) map.set(row.content_hash, new Set());
-    map.get(row.content_hash).add(row.label);
+// `source` tags the events this LabelSet will write ('thunderbird' for
+// ingest, 'client' for the JMAP server).
+function loadLabels(source = 'thunderbird') {
+  const labels = new LabelSet(source);
+  readCsv(labelsPath()).forEach((row) => labels.apply(row.content_hash, row.label, 'add'));
+  readCsv(labelEventsPath()).forEach((row) => {
+    labels.apply(row.content_hash, row.label, row.op === 'remove' ? 'remove' : 'add');
   });
-  return new LabelSet(map);
+  return labels;
 }
 
-function addLabel(labels, hash, label) {
-  labels.add(hash, label);
-}
-
-function removeLabel(labels, hash, label) {
-  labels.remove(hash, label);
-}
-
-function saveLabels(labels) {
-  labels.save();
+// Size+mtime of label_events.csv, so a long-running reader (the JMAP
+// server) can notice changes appended by ingest and reload.
+function labelEventsStamp() {
+  const file = labelEventsPath();
+  if (!fs.existsSync(file)) return 'none';
+  const stat = fs.statSync(file);
+  return `${stat.size}:${stat.mtimeMs}`;
 }
 
 function appendTbChanges(rows) {
@@ -100,12 +156,12 @@ function appendTbChanges(rows) {
 }
 
 module.exports = {
+  TB_DELETED_LABEL,
   labelsPath,
+  labelEventsPath,
   tbChangesPath,
   folderLabel,
   loadLabels,
-  addLabel,
-  removeLabel,
-  saveLabels,
+  labelEventsStamp,
   appendTbChanges,
 };
