@@ -318,6 +318,99 @@ own content last), which is expected and immaterial to mbox validity.
   defines `const x = Mutable(...)`; every other cell reads the live value
   as the bare name `x`, never `x.value`.
 
+## Decision record: storage and clients (2026-12-05)
+
+Reached after comparing the alternatives a long Google AI thread proposed
+(Thunderbird Maildir, Thunderbird's yearly Archive folders, Notmuch/mbsync,
+Stalwart + Bulwark, Gmail + GYB, Fastmail, DuckLake + Quack, Parquet with a
+raw-message column). Goals driving it: Windows + Node only; POP3 (xs4all)
+stays the transport; no wasted disk blocks; backups that only ever touch
+what changed; labels instead of folders with a Gmail-style UI; a lossless
+way back to plain mbox at any time.
+
+**Storage: year-partitioned mbox is the design.** One mbox file per year:
+no small-file block waste (unlike Maildir), closed years are written once
+and never touched again (so any incremental backup skips them), single
+messages are read with one seek via the location shards, and the files
+stay readable by any mail tool for decades. Compared with Parquet/DuckLake
+it only loses on compression, which doesn't affect the goals.
+
+- **Compression: deferred.** If ever wanted, add it as an option for
+  sealed years only, compressing each message separately so single-message
+  reads stay one seek: `.mbox.gz` (most universal) or `.mbox.zst` (Node 26
+  has zstd built into `zlib`, so neither needs a dependency). Not `.zip`:
+  it unpacks to one file per message, not an mbox. No zstd dictionaries:
+  the dictionary would become a file the archive can't be read without.
+- **Not adopted:** Quack (beta extension, no documented Node client, and
+  one Node process can own `mail.duckdb` anyway); DuckLake inlining (built
+  for frequent small edits, which closed years of POP3 mail never get);
+  Stalwart (it would own the mail in its own format). Google's one-query
+  mbox export (`COPY ... FORMAT CSV`) is lossy: it doesn't escape `>From `,
+  fails on non-UTF-8 bytes, and the CSV writer isn't byte-exact.
+
+**Archive layout (planned).** `archive/<year>.mbox`, a directory owned by
+this project and outside Thunderbird's `Mail` tree, so Thunderbird never
+shows it as folders. Each message is stored once (deduplicated by
+Message-ID plus a SHA-256 of its raw bytes); the Thunderbird folder(s) a
+message lived in become labels (a CSV source of truth, loaded into DuckDB),
+which also merges the 272 messages that sit in both `AA` and `Sent`. A
+message goes into the year of its Date header, except a late arrival with an
+old date, which goes into the current year's file so sealed years are never
+reopened.
+
+**The archive never forgets: copy on arrival.** Every ingest run appends
+newly seen messages to the current year's archive file straight away, not
+at year end. Otherwise Thunderbird's mbox is the only copy during the
+warm window, and a deletion followed by compaction loses the message before
+the archive sees it. The current year's file only grows; after the year
+closes it's sealed.
+
+**`tb_changes.csv` records what Thunderbird did.** Append-only:
+`detected_at, message_id, sha256, tb_folder, change, new_folder`, where
+`change` is `deleted`, `moved` or `trimmed`. Detected during ingest by
+comparing each Thunderbird folder with its previous location shard: an id
+gone from one folder but present in another is `moved`; gone everywhere is
+`deleted`. The UI can show these as labels, hidden by default. Limit: a
+message that arrives and is deleted between two ingest runs is never seen,
+so run ingest often (Task Scheduler) and turn off Thunderbird's automatic
+emptying of Trash/Junk.
+
+**Thunderbird trimming replaces `Inbox.sbd/archive-<year>` partitioning.**
+After the retention window (current year plus the previous one, so
+Thunderbird always holds 12-24 months), old messages are removed from
+Thunderbird's Inbox. Every message is verified present in the archive,
+byte-identical by hash, before it's removed; nothing needs moving because
+the archive already has it. Same guardrails as `partitionMbox.js`:
+Thunderbird must be closed, backup, `.tmp`, re-scan, journal, rename,
+`.msf` last. Removals are logged as `trimmed`. `partitionMbox.js` and
+`unpartitionMbox.js` stay until trimming replaces them; "unpartition"
+becomes exporting `archive/<year>.mbox` back into Thunderbird.
+
+**Clients.**
+
+| | Thunderbird | This project (+ Bulwark later) |
+|---|---|---|
+| POP3 fetching, sending | yes | no |
+| Recent mail (12-24 months), its folders and read flags | yes | read-only view |
+| All years, labels, threads, search | no | yes |
+
+Labels flow one way: Thunderbird folders seed labels; labels set in this
+project never go back to Thunderbird. A Gmail-style client is planned via a
+small read-only JMAP server in Node in front of the index, with Bulwark
+Lite (static JMAP webmail, built for Stalwart, `STALWART_FEATURES=false`
+for other servers) as the UI; a spike will log which JMAP methods it needs.
+
+**Backups.** Restic (native Windows build) is the recommended tool: it
+chunks by content, compresses and deduplicates, so even Thunderbird's
+growing Inbox backs up only what changed. The project's own CSV files
+(locations, labels, `tb_changes.csv`, manifest) belong in the backup too.
+
+**Order of work.** 1) this record; 2) archive with copy-on-arrival,
+initial import of all 26 years with folders as labels, `tb_changes.csv`;
+3) Thunderbird trimming, tested on copies (original / trimmed / restored);
+4) optional per-message compression; 5) Bulwark/JMAP spike. The live Inbox
+is not touched until the user says so.
+
 ## Architecture (Gutenberg/Semantic split)
 
 ```
