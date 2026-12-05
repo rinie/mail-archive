@@ -572,6 +572,28 @@ function queryChanges() {
   throw new MethodError('cannotCalculateChanges');
 }
 
+// Bulwark asks for scheduled/undoable sends on startup even though the
+// session offers no submission capability; nothing is ever sent from here,
+// so the honest answer is "none".
+function emailSubmissionGet(store, args) {
+  checkAccount(args);
+  return {
+    accountId: ACCOUNT_ID, state: store.state, list: [], notFound: args.ids || [],
+  };
+}
+
+function emailSubmissionQuery(store, args) {
+  checkAccount(args);
+  return {
+    accountId: ACCOUNT_ID,
+    queryState: store.state,
+    canCalculateChanges: false,
+    position: 0,
+    ids: [],
+    ...(args.calculateTotal ? { total: 0 } : {}),
+  };
+}
+
 const METHODS = {
   'Core/echo': (store, args) => args,
   'Mailbox/get': mailboxGet,
@@ -587,6 +609,8 @@ const METHODS = {
   'Thread/changes': threadChanges,
   'SearchSnippet/get': searchSnippetGet,
   'Identity/get': identityGet,
+  'EmailSubmission/get': emailSubmissionGet,
+  'EmailSubmission/query': emailSubmissionQuery,
 };
 
 module.exports = {

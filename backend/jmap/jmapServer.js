@@ -293,22 +293,26 @@ function serveStatic(req, res, url) {
     send(res, 404, 'Bulwark Lite is not installed (set bulwarkDir in the config).');
     return;
   }
+  // Same routing as the bundle's Caddyfile.example: the path itself, its
+  // index.html, then the shell of a /<locale>/<surface>/... deep link,
+  // otherwise 404.html (which replays parked deep links) with status 404.
   const relative = decodeURIComponent(url.pathname).replace(/^\/+/, '');
-  const candidates = [
-    relative, `${relative}.html`, path.join(relative, 'index.html'), 'index.html',
-  ];
-  const found = candidates
-    .map((candidate) => path.resolve(root, candidate))
-    .find((file) => file.startsWith(root + path.sep)
-      && fs.existsSync(file) && fs.statSync(file).isFile());
-  if (!found) {
+  const surface = /^([a-zA-Z-]+)\/(mail|calendar|contacts|files|settings)(\/.*)?$/.exec(relative);
+  const candidates = [relative, path.join(relative, 'index.html')];
+  if (surface) candidates.push(path.join(surface[1], surface[2], 'index.html'));
+  const isServable = (file) => file.startsWith(root + path.sep)
+    && fs.existsSync(file) && fs.statSync(file).isFile();
+  const found = candidates.map((candidate) => path.resolve(root, candidate)).find(isServable);
+  const notFoundPage = path.join(root, '404.html');
+  const file = found || (fs.existsSync(notFoundPage) ? notFoundPage : null);
+  if (!file) {
     send(res, 404, 'Not found');
     return;
   }
-  res.writeHead(200, {
-    'Content-Type': MIME_TYPES[path.extname(found).toLowerCase()] || 'application/octet-stream',
+  res.writeHead(found ? 200 : 404, {
+    'Content-Type': MIME_TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream',
   });
-  fs.createReadStream(found).pipe(res);
+  fs.createReadStream(file).pipe(res);
 }
 
 async function main() {

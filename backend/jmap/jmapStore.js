@@ -122,8 +122,11 @@ async function loadMetadata(dbPath) {
   const connection = await instance.connect();
   const reader = await connection.runAndReadAll(
     `SELECT message_id, date_utc, from_addr, to_addr, subject, has_attachments,
-            COALESCE(substr(body_text, 1, 400),
-                     regexp_replace(substr(body_html, 1, 4000), '<[^>]*>', ' ', 'g')) AS preview
+            COALESCE(substr(body_text, 1, 400), regexp_replace(regexp_replace(regexp_replace(
+              substr(body_html, 1, 20000),
+              '(?is)<(style|script|head)\\b.*?</(style|script|head)>', ' ', 'g'),
+              '(?is)<(style|script|head)\\b.*$', ' ', 'g'),
+              '<[^>]*>', ' ', 'g')) AS preview
      FROM messages`,
   );
   const byMessageId = new Map();
