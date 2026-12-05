@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const {
   VARCHAR, SMALLINT, BIGINT,
 } = require('@duckdb/node-api');
-const config = require('../config');
+const config = require('../configLoader');
 const { getConnection } = require('../duckdbClient');
 const { discoverMboxFiles } = require('./discoverMboxFiles');
 const { splitMboxMessages, parseMboxMessage } = require('./mboxParser');

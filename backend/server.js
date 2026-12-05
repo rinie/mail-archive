@@ -1,6 +1,6 @@
 const http = require('node:http');
 const { WebSocketServer } = require('ws');
-const config = require('./config');
+const config = require('./configLoader');
 const { getConnection } = require('./duckdbClient');
 const { queryMap } = require('./queries');
 const { runIngest } = require('./ingest/runIngest');

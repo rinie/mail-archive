@@ -24,6 +24,12 @@ const locationsDir = path.join(__dirname, '..', 'locations');
 const manifestPath = path.join(__dirname, 'partition_manifest.csv');
 const partitionBackupDir = path.join(__dirname, '..', 'partition_backups');
 const partitionJournalDir = path.join(__dirname, '..', 'partition_runs');
+// The archive (see archiveStore.js): <year>.mbox files plus catalog.csv,
+// labels.csv and tb_changes.csv -- every message ever seen, stored once.
+// Must be OUTSIDE Thunderbird's Mail tree (Thunderbird would show its
+// files as folders) and belongs in your backups: unlike the index and the
+// location shards, it can't be regenerated once Thunderbird drops a message.
+const archiveDir = path.join(__dirname, '..', 'archive');
 
 module.exports = {
   profileDir,
@@ -34,5 +40,6 @@ module.exports = {
   manifestPath,
   partitionBackupDir,
   partitionJournalDir,
+  archiveDir,
   wsPort: 8787,
 };

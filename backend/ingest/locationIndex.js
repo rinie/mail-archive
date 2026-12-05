@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const config = require('../config');
+const config = require('../configLoader');
 
 // Per-mbox-file sidecar recording "where do this file's messages live right
 // now" -- message_id, byte_offset, byte_length, following splitMboxMessages'
@@ -130,6 +130,18 @@ function upsertLocations(mboxFile, entries) {
   writeLocations(mboxFile, existing);
 }
 
+// Replaces a mbox file's shard with exactly `entries` -- for a full rescan
+// from offset 0, where the scan is the complete truth about the file.
+// Unlike upsertLocations this drops messages that are no longer in the
+// file, which is what lets runIngest notice Thunderbird deletions/moves.
+function replaceLocations(mboxFile, entries) {
+  const map = new Map();
+  entries.forEach((entry) => {
+    map.set(entry.messageId, { byteOffset: entry.byteOffset, byteLength: entry.byteLength });
+  });
+  writeLocations(mboxFile, map);
+}
+
 // Renames a location entry from oldMessageId to newMessageId, keeping the
 // same byte range -- for when a message's *identity* changes (e.g.
 // correcting a synthetic id, see mboxParser.js) rather than its location.
@@ -157,5 +169,11 @@ function deleteShard(mboxFile) {
 }
 
 module.exports = {
-  shardPathFor, readLocations, upsertLocations, renameLocation, getLocation, deleteShard,
+  shardPathFor,
+  readLocations,
+  upsertLocations,
+  replaceLocations,
+  renameLocation,
+  getLocation,
+  deleteShard,
 };

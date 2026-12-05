@@ -4,6 +4,7 @@ mail.duckdb.wal
 mail.duckdb.pre-*
 attachments/
 locations/
+archive/
 partition_backups/
 partition_runs/
 backend/config.js

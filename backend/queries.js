@@ -1,6 +1,6 @@
 const { VARCHAR, TIMESTAMP, BOOLEAN } = require('@duckdb/node-api');
 const { toTimestampParam } = require('./duckdbClient');
-const config = require('./config');
+const config = require('./configLoader');
 
 // Named-query map: the only SQL the frontend can trigger. Client sends a
 // query name + params over the websocket; the SQL text itself never
