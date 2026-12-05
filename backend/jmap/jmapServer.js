@@ -191,6 +191,10 @@ async function handleApi(req, res, store) {
     return;
   }
 
+  // Label changes ingest made since the last request (Thunderbird moves or
+  // deletions while the server runs) become visible here.
+  store.refreshLabelsIfChanged();
+
   const responses = [];
   // eslint-disable-next-line no-restricted-syntax
   for (const [name, args, callId] of request.methodCalls) {

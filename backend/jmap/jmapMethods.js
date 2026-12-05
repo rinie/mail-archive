@@ -1,23 +1,19 @@
-const { parseAddressList } = require('./jmapStore');
+const { parseAddressList, TB_DELETED_MAILBOX_ID } = require('./jmapStore');
+const { MethodError } = require('./jmapErrors');
 
 // JMAP (RFC 8620 core, RFC 8621 mail) method implementations for the
-// Bulwark spike, over a JmapStore. Read-only except Email/set keywords.
+// Bulwark spike, over a JmapStore. The only writes are Email/set changes to
+// keywords (read, flagged, ...) and mailboxIds (labels: archive, move,
+// trash); the archive itself is never modified.
 // Anything not implemented answers `unknownMethod`, which jmapServer.js
 // logs -- finding out what Bulwark actually needs is the point.
 
 const ACCOUNT_ID = 'a';
 
-class MethodError extends Error {
-  constructor(type, description) {
-    super(description || type);
-    this.type = type;
-  }
-}
-
 const MAILBOX_RIGHTS = {
   mayReadItems: true,
-  mayAddItems: false,
-  mayRemoveItems: false,
+  mayAddItems: true,
+  mayRemoveItems: true,
   maySetSeen: true,
   maySetKeywords: true,
   mayCreateChild: false,
@@ -47,7 +43,10 @@ function page(ids, args) {
 // ---- Mailbox ----
 
 function mailboxObject(mailbox) {
-  return { ...mailbox, myRights: MAILBOX_RIGHTS, isSubscribed: true };
+  const { label, ...visible } = mailbox; // label is internal
+  const rights = mailbox.id === TB_DELETED_MAILBOX_ID
+    ? { ...MAILBOX_RIGHTS, mayAddItems: false } : MAILBOX_RIGHTS;
+  return { ...visible, myRights: rights, isSubscribed: true };
 }
 
 function mailboxGet(store, args) {
@@ -431,23 +430,39 @@ async function emailGet(store, args) {
 
 // ---- Email/set (keywords only) ----
 
-function applyKeywordPatch(email, patch) {
-  let keywords = { ...email.keywords };
+const unescapePointer = (text) => text.replace(/~1/g, '/').replace(/~0/g, '~');
+
+// Applies a PatchObject (RFC 8620 section 5.3) to an email's keywords and
+// mailboxIds; returns only the parts that were patched.
+function applyPatch(email, patch) {
+  let keywords = null;
+  let mailboxIds = null;
   Object.entries(patch).forEach(([pathKey, value]) => {
     if (pathKey === 'keywords') {
       keywords = { ...value };
     } else if (pathKey.startsWith('keywords/')) {
-      const keyword = pathKey.slice('keywords/'.length).replace(/~1/g, '/').replace(/~0/g, '~');
+      keywords = keywords || { ...email.keywords };
+      const keyword = unescapePointer(pathKey.slice('keywords/'.length));
       if (value) {
         keywords[keyword] = true;
       } else {
         delete keywords[keyword];
       }
+    } else if (pathKey === 'mailboxIds') {
+      mailboxIds = { ...value };
+    } else if (pathKey.startsWith('mailboxIds/')) {
+      mailboxIds = mailboxIds || { ...email.mailboxIds };
+      const mailboxId = unescapePointer(pathKey.slice('mailboxIds/'.length));
+      if (value) {
+        mailboxIds[mailboxId] = true;
+      } else {
+        delete mailboxIds[mailboxId];
+      }
     } else {
-      throw new MethodError('forbidden', `Only keywords can be changed (got ${pathKey})`);
+      throw new MethodError('invalidProperties', `${pathKey} can't be changed`);
     }
   });
-  return keywords;
+  return { keywords, mailboxIds };
 }
 
 function emailSet(store, args) {
@@ -457,6 +472,8 @@ function emailSet(store, args) {
   const updated = {};
   const notUpdated = {};
   const changedIds = [];
+  const touchedMailboxes = new Set();
+  let keywordsChanged = false;
   Object.entries(args.update || {}).forEach(([id, patch]) => {
     const email = store.emails.get(id);
     if (!email) {
@@ -464,14 +481,23 @@ function emailSet(store, args) {
       return;
     }
     try {
-      store.setKeywords(email, applyKeywordPatch(email, patch));
+      const { keywords, mailboxIds } = applyPatch(email, patch);
+      if (mailboxIds) {
+        store.setMailboxIds(email, mailboxIds).forEach((m) => touchedMailboxes.add(m));
+      }
+      if (keywords) {
+        store.setKeywords(email, keywords);
+        keywordsChanged = true;
+        Object.keys(email.mailboxIds).forEach((m) => touchedMailboxes.add(m));
+      }
       updated[id] = null;
       changedIds.push(id);
     } catch (err) {
       notUpdated[id] = { type: err.type || 'invalidPatch', description: err.message };
     }
   });
-  store.commitChanges(changedIds);
+  if (keywordsChanged) store.saveKeywords();
+  store.commitChanges({ emailIds: changedIds, mailboxIds: Array.from(touchedMailboxes) });
   const notCreated = {};
   Object.keys(args.create || {}).forEach((key) => {
     notCreated[key] = { type: 'forbidden', description: 'The archive is read-only' };
@@ -511,33 +537,36 @@ function threadGet(store, args) {
 
 // ---- */changes ----
 
-function changes(store, args, mapIds) {
+function changes(store, args, pick) {
   checkAccount(args);
-  const changed = store.changedSince(args.sinceState);
-  if (changed === null) throw new MethodError('cannotCalculateChanges');
+  const since = store.changedSince(args.sinceState);
+  if (since === null) throw new MethodError('cannotCalculateChanges');
+  const updated = pick(since);
   return {
     accountId: ACCOUNT_ID,
     oldState: args.sinceState,
     newState: store.state,
     hasMoreChanges: false,
     created: [],
-    updated: mapIds(changed),
+    updated,
     destroyed: [],
   };
 }
 
 function emailChanges(store, args) {
-  return changes(store, args, (ids) => ids);
+  return changes(store, args, (since) => since.emailIds);
 }
 
 function threadChanges(store, args) {
-  return changes(store, args, (ids) => ids.map((id) => `T${id.slice(1)}`));
+  return changes(store, args, (since) => since.emailIds.map((id) => `T${id.slice(1)}`));
 }
 
 function mailboxChanges(store, args) {
-  const result = changes(store, args, (ids) => {
-    const mailboxIds = new Set();
-    ids.forEach((id) => {
+  // Mailboxes whose counts changed: those recorded with each change (an
+  // email's old and new mailboxes) plus where changed emails are now.
+  const result = changes(store, args, (since) => {
+    const mailboxIds = new Set(since.mailboxIds.filter((id) => store.mailboxes.has(id)));
+    since.emailIds.forEach((id) => {
       Object.keys(store.emails.get(id).mailboxIds).forEach((m) => mailboxIds.add(m));
     });
     return Array.from(mailboxIds);
