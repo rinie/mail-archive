@@ -27,6 +27,13 @@ const { loadSourceFlags } = require('../fetch/arrivals');
 //   X-Mozilla-Status Thunderbird had written when the message was archived;
 //   changes made in the client are kept in archive/keywords.csv and never
 //   written back to Thunderbird.
+// - Copies are merged: the archive keeps every copy of a message it got
+//   (Thunderbird's, Gmail's with Gmail's extra headers, a second POP3
+//   delivery), but the client sees one Email per message. Copies belong
+//   together when Message-ID, Date and Subject (raw headers) all match --
+//   Message-ID alone isn't enough, broken mailers reuse them. The first copy
+//   archived is the primary (its bytes are what the client reads); the
+//   Email shows the labels of all copies, and label changes apply to all.
 // - Emptying Trash / permanent delete (Email/set destroy) adds the
 //   HIDDEN_LABEL: to the client the email is destroyed, the archive keeps
 //   it (allEmails holds every archived email; emails/emailList only the
@@ -112,6 +119,19 @@ function envelopeDate(headerText) {
   return date && !Number.isNaN(date.valueOf()) ? date : new Date(0);
 }
 
+// Unfolded raw value of a header in a header block ('' if absent).
+function rawHeader(headerText, name) {
+  const match = new RegExp(`^${name}:([^\\n]*(?:\\n[ \\t][^\\n]*)*)`, 'im').exec(headerText);
+  return match ? match[1].replace(/\r?\n[ \t]+/g, ' ').trim() : '';
+}
+
+// Which copies are the same message (see the comment at the top).
+function copyGroupKey(entry, headerText) {
+  if (entry.messageId.endsWith('@local-synthetic>')) return `hash:${entry.contentHash}`;
+  return [entry.messageId, rawHeader(headerText, 'Date'), rawHeader(headerText, 'Subject')]
+    .join('\u0000');
+}
+
 function keywordsFromHeaders(headerText) {
   const match = /^X-Mozilla-Status: ([0-9a-fA-F]{4})/m.exec(headerText);
   const flags = match ? parseInt(match[1], 16) : 0;
@@ -167,6 +187,7 @@ async function loadMetadata(connection, messageIds = null) {
 class JmapStore {
   constructor() {
     this.allEmails = new Map();
+    this.groups = new Map();
     this.emails = new Map();
     this.emailList = [];
     this.mailboxes = new Map();
@@ -208,9 +229,26 @@ class JmapStore {
     return this;
   }
 
-  // Builds Email objects for catalog entries; returns their ids.
+  // Starting keywords of all copies (union), then the client's own changes,
+  // which are kept under the primary copy's hash.
+  keywordsOf(email) {
+    const keywords = { ...email.startKeywords };
+    Object.entries(this.overrides.get(email.hash) || {}).forEach(([keyword, on]) => {
+      if (on) {
+        keywords[keyword] = true;
+      } else {
+        delete keywords[keyword];
+      }
+    });
+    return keywords;
+  }
+
+  // Builds Email objects for catalog entries, merging copies of the same
+  // message. Returns { created, joined }: ids of new Emails, and of existing
+  // Emails that got another copy.
   addCatalogEntries(entries, byMessageId) {
-    const ids = [];
+    const created = [];
+    const joined = new Set();
     const fds = new Map();
     try {
       entries.forEach((entry) => {
@@ -218,31 +256,35 @@ class JmapStore {
         const headerText = readHeaderText(fds, filePath, entry.byteOffset, entry.byteLength);
         // Starting keywords: what Thunderbird had written (X-Mozilla-Status)
         // or what the server said when a fetcher downloaded it.
-        const keywords = keywordsFromHeaders(headerText);
+        const startKeywords = keywordsFromHeaders(headerText);
         (this.sourceFlags.get(entry.contentHash) || []).forEach((keyword) => {
-          keywords[keyword] = true;
+          startKeywords[keyword] = true;
         });
-        Object.entries(this.overrides.get(entry.contentHash) || {}).forEach(([keyword, on]) => {
-          if (on) {
-            keywords[keyword] = true;
-          } else {
-            delete keywords[keyword];
-          }
-        });
+
+        const key = copyGroupKey(entry, headerText);
+        const existing = this.groups.get(key);
+        if (existing) {
+          existing.members.push(entry.contentHash);
+          Object.assign(existing.startKeywords, startKeywords);
+          existing.keywords = this.keywordsOf(existing);
+          if (!created.includes(existing.id)) joined.add(existing.id);
+          return;
+        }
 
         const meta = byMessageId.get(entry.messageId) || {};
         const date = meta.date_utc instanceof Date ? meta.date_utc : envelopeDate(headerText);
-        const mailboxIds = this.mailboxIdsFor(entry.contentHash);
 
         const email = {
           id: emailIdFor(entry.contentHash),
           hash: entry.contentHash,
+          members: [entry.contentHash],
           messageId: entry.messageId,
           filePath,
           byteOffset: entry.byteOffset,
           byteLength: entry.byteLength,
-          mailboxIds,
-          keywords,
+          mailboxIds: {},
+          startKeywords,
+          keywords: {},
           receivedAt: toUtcDate(date),
           sortTime: date.getTime(),
           from: parseAddressList(meta.from_addr),
@@ -252,13 +294,19 @@ class JmapStore {
           hasAttachment: Boolean(meta.has_attachments),
           size: entry.byteLength,
         };
+        email.keywords = this.keywordsOf(email);
+        this.groups.set(key, email);
         this.allEmails.set(email.id, email);
-        ids.push(email.id);
+        created.push(email.id);
       });
     } finally {
       fds.forEach((fd) => fs.closeSync(fd));
     }
-    return ids;
+    created.forEach((id) => {
+      const email = this.allEmails.get(id);
+      email.mailboxIds = this.mailboxIdsFor(email);
+    });
+    return { created, joined: Array.from(joined) };
   }
 
   // After an ingest run: adds messages appended to the archive since we
@@ -273,11 +321,11 @@ class JmapStore {
     }
     const byMessageId = await loadMetadata(this.connection, fresh.map((e) => e.messageId));
     this.sourceFlags = loadSourceFlags();
-    const createdIds = this.addCatalogEntries(fresh, byMessageId);
+    const { created, joined } = this.addCatalogEntries(fresh, byMessageId);
     this.catalogCount = entries.length;
     this.searchCache.clear();
-    this.refreshLabelsIfChanged({ force: true, createdIds });
-    return createdIds.length;
+    this.refreshLabelsIfChanged({ force: true, createdIds: created, changedIds: joined });
+    return created.length;
   }
 
   buildMailboxes() {
@@ -315,23 +363,24 @@ class JmapStore {
     });
   }
 
-  // Mailboxes an email is shown in: its labels, or only "Deleted in
-  // Thunderbird" while it carries TB_DELETED_LABEL.
-  mailboxIdsFor(hash) {
-    if (this.labels.has(hash, labelStore.TB_DELETED_LABEL)) {
-      return { [TB_DELETED_MAILBOX_ID]: true };
-    }
+  // Mailboxes an email is shown in: the labels of all its copies, leaving
+  // out copies deleted in Thunderbird; only "Deleted in Thunderbird" when
+  // every copy was.
+  mailboxIdsFor(email) {
+    const isDeleted = (hash) => this.labels.has(hash, labelStore.TB_DELETED_LABEL);
+    const live = email.members.filter((hash) => !isDeleted(hash));
+    if (live.length === 0) return { [TB_DELETED_MAILBOX_ID]: true };
     const mailboxIds = {};
-    this.labels.labelsOf(hash).forEach((label) => {
-      mailboxIds[mailboxIdFor(label)] = true;
-    });
+    live.forEach((hash) => this.labels.labelsOf(hash).forEach((label) => {
+      if (!label.startsWith(':')) mailboxIds[mailboxIdFor(label)] = true;
+    }));
     return mailboxIds;
   }
 
   // Picks up label changes ingest appended since we last looked (a
   // Thunderbird move or deletion while the server runs).
   isHidden(email) {
-    return this.labels.has(email.hash, labelStore.HIDDEN_LABEL);
+    return email.members.every((hash) => this.labels.has(hash, labelStore.HIDDEN_LABEL));
   }
 
   // emails/emailList = the archived emails a client may see, newest first.
@@ -348,7 +397,7 @@ class JmapStore {
 
   // Picks up label changes appended since we last looked: ingest seeing a
   // Thunderbird move or deletion, or hiddenMail.js un-hiding a message.
-  refreshLabelsIfChanged({ force = false, createdIds = [] } = {}) {
+  refreshLabelsIfChanged({ force = false, createdIds = [], changedIds = [] } = {}) {
     const stamp = labelStore.labelEventsStamp();
     if (!force && stamp === this.labelsStamp) return;
     const wasVisible = new Set(this.emails.keys());
@@ -358,7 +407,7 @@ class JmapStore {
     const changed = [];
     const touched = new Set();
     this.allEmails.forEach((email) => {
-      const next = this.mailboxIdsFor(email.hash);
+      const next = this.mailboxIdsFor(email);
       const before = Object.keys(email.mailboxIds).sort().join();
       const visibilityChanged = wasVisible.has(email.id) === this.isHidden(email);
       if (before !== Object.keys(next).sort().join() || visibilityChanged) {
@@ -370,7 +419,7 @@ class JmapStore {
     });
     this.rebuildVisible();
     this.commitChanges({
-      emailIds: Array.from(new Set([...changed, ...createdIds])),
+      emailIds: Array.from(new Set([...changed, ...createdIds, ...changedIds])),
       mailboxIds: Array.from(touched),
       createdIds,
     });
@@ -380,7 +429,7 @@ class JmapStore {
   // forgets. Returns the mailboxes the email was in.
   hideEmail(email) {
     const mailboxIds = Object.keys(email.mailboxIds);
-    this.labels.add(email.hash, labelStore.HIDDEN_LABEL);
+    email.members.forEach((hash) => this.labels.add(hash, labelStore.HIDDEN_LABEL));
     this.labels.save();
     this.labelsStamp = labelStore.labelEventsStamp();
     this.rebuildVisible();
@@ -408,13 +457,16 @@ class JmapStore {
       // Restoring a message deleted in Thunderbird: its labels become
       // exactly what the client asked for.
       const keep = new Set(Array.from(target).map(labelOf));
-      this.labels.labelsOf(email.hash)
-        .filter((label) => !keep.has(label))
-        .forEach((label) => this.labels.remove(email.hash, label));
+      email.members.forEach((hash) => {
+        this.labels.labelsOf(hash)
+          .filter((label) => !keep.has(label) && label !== labelStore.HIDDEN_LABEL)
+          .forEach((label) => this.labels.remove(hash, label));
+      });
       keep.forEach((label) => this.labels.add(email.hash, label));
     } else {
+      // A label leaves every copy that has it; a new one goes on the primary.
       visible.forEach((id) => {
-        if (!target.has(id)) this.labels.remove(email.hash, labelOf(id));
+        if (!target.has(id)) email.members.forEach((hash) => this.labels.remove(hash, labelOf(id)));
       });
       target.forEach((id) => {
         if (!visible.has(id)) this.labels.add(email.hash, labelOf(id));
@@ -422,7 +474,7 @@ class JmapStore {
     }
     this.labels.save();
     this.labelsStamp = labelStore.labelEventsStamp();
-    email.mailboxIds = this.mailboxIdsFor(email.hash); // eslint-disable-line no-param-reassign
+    email.mailboxIds = this.mailboxIdsFor(email); // eslint-disable-line no-param-reassign
     return Array.from(new Set([...visible, ...Object.keys(email.mailboxIds)]));
   }
 

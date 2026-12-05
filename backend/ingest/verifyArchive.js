@@ -13,7 +13,7 @@ const labelStore = require('./labelStore');
 //      no gaps, overlaps or trailing uncommitted bytes;
 //   2. every catalog row's bytes start a message and hash to its hash;
 //   3. every message currently in any Thunderbird folder is in the archive;
-//   4. every archived message has at least one label;
+//   4. (reported, not a problem) copies without labels of their own;
 //   5. every message in mail.duckdb resolves to an archived message
 //      (skipped if the database is locked by a running server).
 //
@@ -133,11 +133,17 @@ async function main() {
   const labels = labelStore.loadLabels();
   const unlabelled = entries.filter((entry) => labels.labelsOf(entry.contentHash).length === 0)
     .length;
-  if (unlabelled > 0) problems.push(`${unlabelled} archived message(s) have no label`);
+  // Not a problem in itself: when copies of one message are merged in the
+  // client, an extra copy can end up without labels of its own after the
+  // user archives or moves the message (its labels live on the main copy).
+  const unlabelledNote = unlabelled > 0
+    ? `; ${unlabelled} cop(ies) without labels of their own (extra copies of merged messages)`
+    : '';
 
   const indexNote = await checkIndexCoverage(byMessageId, problems);
 
-  console.log(`Archive: ${entries.length} message(s) in catalog, ${checked} verified by hash`);
+  const archiveLine = `Archive: ${entries.length} message(s) in catalog, ${checked} verified`;
+  console.log(`${archiveLine}${unlabelledNote}`);
   console.log(`Thunderbird: ${tbTotal} message(s) across all folders checked for coverage`);
   console.log(`Index: ${indexNote}`);
   if (problems.length === 0) {

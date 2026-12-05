@@ -527,6 +527,66 @@ labels without overwriting each other, and the history is kept.
   `npm run jmap`, not both. CLI `npm run ingest` also needs the JMAP server
   stopped.
 
+**New situation (2026-12-05): Gmail stops fetching other accounts.** Gmail
+was the real mail client: it pulled xs4all and Cloud86 (krachtuitkwetsbaarheid.nl)
+over POP3, and Thunderbird was only a backup of xs4all. Google is ending
+Gmailify / "check mail from other accounts", so this project takes over the
+fetching and Bulwark becomes the primary client. No phone access needed.
+Planned order: (1) IMAP fetcher + Gmail backfill, (2) POP3 fetcher for xs4all
+and Cloud86, (3) merge duplicate copies in the client, then sending from
+Bulwark. Steps 1-3 are done:
+
+- **Fetchers (`backend/fetch/`).** IMAP via `imapflow`; for Gmail only All
+  Mail + Trash (+ Spam with `includeSpam`) are downloaded and Gmail's labels
+  come with each message (`X-GM-LABELS`), so nothing downloads twice. POP3
+  via a small dependency-free client that has no `DELE`. Both are read-only
+  on the server (EXAMINE + BODY.PEEK; POP3 never deletes). Shared storing
+  path (`arrivals.js`): mbox entry with mboxrd escaping (byte-exact round
+  trip), index, archive append (fsync + hash check + catalog row), labels
+  (prefix per source, e.g. `gmail/Work`, `kuk/Inbox`; xs4all uses the top
+  level), and the server's read/flag state as starting keywords
+  (`archive/source_flags.csv`).
+- **Backfill then sync.** A source's first full download places each message
+  by its Date in `archive/<source>/<year>.mbox`; after that, new mail goes
+  to the current year's file. Progress (`archive/sources/<id>/state.json`,
+  `seen.csv`) survives interruptions; `fetchBudgetPerRun` (default 2000)
+  spreads a big backfill over several runs (Gmail limits daily IMAP
+  downloads). The JMAP server fetches after each ingest run; `npm run fetch
+  [-- <source> --budget N]` runs it by hand with the server stopped.
+- **`recipientLabels`** give mail for an address a label whichever source
+  fetched it, so KuK mail Gmail collected also lands in `kuk/Inbox`.
+- **Passwords** are stored with Windows DPAPI (`npm run secret -- set
+  <name>`), only readable by this Windows user; sources name them in
+  `passwordSecret`. Never in the config.
+- **Content hash** now also ignores Thunderbird's `X-Account-Key` and
+  `X-UIDL`, so Thunderbird's copy of an xs4all message and a direct POP3
+  download of it are the same message (verified with a real Thunderbird
+  message served over POP3).
+- **Copies are merged in the client.** The archive keeps every copy (e.g.
+  Thunderbird's and Gmail's, which has Gmail's extra headers on top), but
+  the JMAP view shows one Email per message: copies belong together when
+  Message-ID, Date and Subject (raw headers) match. Message-ID alone isn't
+  enough, broken mailers reuse them. The merged Email shows the labels of
+  all its copies; removing a label removes it from every copy, a new label
+  goes on the main copy; hiding hides all copies. On the scratch copy this
+  turned 22,834 archived copies into 21,628 client emails. `archive:verify`
+  reports copies left without labels of their own as information, not a
+  problem.
+- **Tested** against local test servers only: hoodiecrow (IMAP with Gmail
+  extensions: labels, starred, Trash, an undated message, a body needing
+  mbox escaping and latin-1 bytes, KuK mail) and a small POP3 server (dot
+  stuffing, two mailboxes). All checks pass: year placement, labels,
+  starting flags, byte-exact round trips, deduplication against
+  Thunderbird's copy, no second download on a repeat run, a late arrival
+  going to the current year without reopening a closed year, resuming a
+  backfill cut short by the budget, the server fetching new mail by itself,
+  a Gmail copy of a Thunderbird message merging into one client email, and
+  archiving it clearing Inbox from both copies. The test POP3 server never
+  received a DELE.
+- **Before connecting the real accounts:** a Gmail app password (two-step
+  verification on) or OAuth (not implemented yet); the Cloud86 POP3 host;
+  check how much is still on each POP3 server. Then the live switch-over.
+
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
 3) Thunderbird trimming, tested on copies (original / trimmed / restored);
