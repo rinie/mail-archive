@@ -2,7 +2,6 @@ node_modules/
 mail.duckdb
 mail.duckdb.wal
 mail.duckdb.pre-*
-attachments/
 locations/
 archive/
 secrets/

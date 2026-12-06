@@ -16,7 +16,6 @@ const profileDir = 'C:\\path\\to\\Thunderbird\\Profiles\\<profile>';
 const mailRootDir = path.join(profileDir, 'Mail', '<pop-account>');
 
 const dbPath = path.join(__dirname, '..', 'mail.duckdb');
-const attachmentsDir = path.join(__dirname, '..', 'attachments');
 // Deliberately NOT inside mailRootDir: Thunderbird treats any extra file
 // in its Mail/<account> tree as a candidate folder in its own UI,
 // confirmed by direct observation, regardless of extension.
@@ -35,7 +34,6 @@ module.exports = {
   profileDir,
   mailRootDir,
   dbPath,
-  attachmentsDir,
   locationsDir,
   manifestPath,
   partitionBackupDir,
