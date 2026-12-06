@@ -8,6 +8,7 @@
     "ingest": "node backend/ingest/runIngest.js",
     "archive:init": "node backend/ingest/archiveInit.js",
     "archive:verify": "node backend/ingest/verifyArchive.js",
+    "index:rebuild": "node backend/ingest/rebuildIndex.js",
     "unpartition": "node backend/ingest/unpartitionMbox.js",
     "server": "node backend/server.js",
     "lint": "eslint .",
