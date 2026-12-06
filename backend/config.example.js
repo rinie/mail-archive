@@ -57,4 +57,32 @@ module.exports = {
   // possibly mid-write: its newest message waits for the next run.
   ingestIntervalSeconds: 300,
   ingestSettleSeconds: 10,
+  // Accounts this project fetches itself (backend/fetch/), besides what it
+  // reads from Thunderbird. Passwords are never in this file: store each one
+  // with `npm run secret -- set <name>` (encrypted for your Windows user) and
+  // name it in passwordSecret. Mail is never deleted or changed on a server.
+  // labelPrefix: where the account's folders/labels go ('' = top level).
+  // A Gmail backfill can take several runs (Gmail limits daily downloads);
+  // fetchBudgetPerRun caps messages per source per run.
+  sources: [
+    // {
+    //   id: 'gmail', type: 'imap', gmail: true, host: 'imap.gmail.com', port: 993,
+    //   user: 'you@gmail.com', passwordSecret: 'gmail', labelPrefix: 'gmail',
+    // },
+    // {
+    //   id: 'xs4all', type: 'pop3', host: 'pop.xs4all.nl', port: 995,
+    //   user: 'you', passwordSecret: 'xs4all', labelPrefix: '',
+    // },
+    // {
+    //   id: 'kuk', type: 'pop3', host: '<your Cloud86 POP3 host>', port: 995,
+    //   user: 'you@example.nl', passwordSecret: 'kuk', labelPrefix: 'kuk',
+    // },
+  ],
+  fetchBudgetPerRun: 2000,
+  // Mail for these addresses also gets this label, whichever source fetched
+  // it (e.g. mail Gmail collected for another address).
+  recipientLabels: [
+    // { address: 'example.nl', label: 'kuk/Inbox' },
+  ],
+  secretsDir: path.join(__dirname, '..', 'secrets'),
 };

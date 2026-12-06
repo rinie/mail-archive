@@ -12,11 +12,14 @@
     "server": "node backend/server.js",
     "lint": "eslint .",
     "jmap": "node backend/jmap/jmapServer.js",
-    "hidden": "node backend/ingest/hiddenMail.js"
+    "hidden": "node backend/ingest/hiddenMail.js",
+    "fetch": "node backend/fetch/runFetch.js",
+    "secret": "node backend/fetch/secrets.js"
   },
   "dependencies": {
     "@duckdb/node-api": "1.5.5-r.1",
     "express": "^4.19.2",
+    "imapflow": "2.12.2",
     "mailparser": "^3.7.1",
     "ws": "^8.18.0"
   },
@@ -28,6 +31,7 @@
     "eslint-plugin-import": "^2.32.0",
     "eslint-plugin-import-x": "^4.17.1",
     "eslint-plugin-n": "^17.24.0",
+    "hoodiecrow-imap": "3.3.1",
     "typescript-eslint": "^8.65.0"
   }
 }

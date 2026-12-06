@@ -112,16 +112,38 @@ function committedEnds(entries) {
   return ends;
 }
 
+// Every .mbox file in the archive, as a catalog-style relative name with
+// forward slashes ("2007.mbox", "gmail/2009.mbox"): sources other than
+// Thunderbird keep their year files in a subdirectory named after them.
+function listArchiveFiles() {
+  const found = [];
+  const walk = (dir, prefix) => {
+    if (!fs.existsSync(dir)) return;
+    fs.readdirSync(dir, { withFileTypes: true }).forEach((entry) => {
+      if (entry.isDirectory()) {
+        walk(path.join(dir, entry.name), `${prefix}${entry.name}/`);
+      } else if (entry.name.endsWith('.mbox')) {
+        found.push(`${prefix}${entry.name}`);
+      }
+    });
+  };
+  walk(archiveDir(), '');
+  return found.sort();
+}
+
+function archiveFilePath(name) {
+  return path.join(archiveDir(), ...name.split('/'));
+}
+
 // Loads the catalog and repairs the one state a crash can leave behind:
 // bytes appended to an archive file without their catalog rows. A file
 // *shorter* than its catalog says is real damage and stops everything.
 function openArchive() {
   const entries = loadCatalogEntries();
   const ends = committedEnds(entries);
-  fs.readdirSync(archiveDir())
-    .filter((name) => name.endsWith('.mbox'))
+  listArchiveFiles()
     .forEach((name) => {
-      const filePath = path.join(archiveDir(), name);
+      const filePath = archiveFilePath(name);
       const { size } = fs.statSync(filePath);
       const committed = ends.get(name) || 0;
       if (size < committed) {
@@ -141,12 +163,13 @@ function openArchive() {
   return indexCatalog(entries);
 }
 
-// Appends newly arrived messages (not yet in the catalog) to the current
-// year's archive file: append + fsync, read every message back and check
-// its hash, and only then commit the catalog rows. Returns the committed
-// entries. `items`: [{ raw, contentHash, messageId, folder, source? }];
-// `source` names where the message came from (default 'thunderbird'; a
-// later Got Your Back reader would pass 'gyb').
+// Appends newly arrived messages (not yet in the catalog): append + fsync
+// per target file, read every message back and check its hash, and only
+// then commit the catalog rows. Returns the committed entries.
+// `items`: [{ raw, contentHash, messageId, folder, source?, archiveFile? }].
+// `archiveFile` defaults to the current year's top-level file (Thunderbird
+// arrivals); fetchers pass their own ("gmail/2009.mbox" during a backfill).
+// `source` names where the message came from (default 'thunderbird').
 function appendArrivals(archive, items, { now = new Date() } = {}) {
   const fresh = [];
   const seen = new Set();
@@ -157,39 +180,46 @@ function appendArrivals(archive, items, { now = new Date() } = {}) {
   });
   if (fresh.length === 0) return [];
 
-  const name = archiveFileName(now.getFullYear());
-  const filePath = path.join(archiveDir(), name);
-  fs.mkdirSync(archiveDir(), { recursive: true });
-  let offset = fs.existsSync(filePath) ? fs.statSync(filePath).size : 0;
-
   const firstSeenUtc = now.toISOString();
-  const newEntries = [];
-  const buffers = [];
+  const byFile = new Map();
   fresh.forEach((item) => {
-    const bytes = normalizeRaw(item.raw);
-    buffers.push(bytes);
-    newEntries.push({
-      contentHash: item.contentHash,
-      messageId: item.messageId,
-      archiveFile: name,
-      byteOffset: offset,
-      byteLength: bytes.length,
-      firstSeenUtc,
-      firstFolder: item.folder,
-      source: item.source || 'thunderbird',
-    });
-    offset += bytes.length;
+    const name = item.archiveFile || archiveFileName(now.getFullYear());
+    if (!byFile.has(name)) byFile.set(name, []);
+    byFile.get(name).push(item);
   });
 
-  const fd = fs.openSync(filePath, 'a');
-  try {
-    fs.writeSync(fd, Buffer.concat(buffers));
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
+  const newEntries = [];
+  byFile.forEach((fileItems, name) => {
+    const filePath = archiveFilePath(name);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    let offset = fs.existsSync(filePath) ? fs.statSync(filePath).size : 0;
+    const buffers = [];
+    fileItems.forEach((item) => {
+      const bytes = normalizeRaw(item.raw);
+      buffers.push(bytes);
+      newEntries.push({
+        contentHash: item.contentHash,
+        messageId: item.messageId,
+        archiveFile: name,
+        byteOffset: offset,
+        byteLength: bytes.length,
+        firstSeenUtc,
+        firstFolder: item.folder,
+        source: item.source || 'thunderbird',
+      });
+      offset += bytes.length;
+    });
+    const fd = fs.openSync(filePath, 'a');
+    try {
+      fs.writeSync(fd, Buffer.concat(buffers));
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  });
 
   newEntries.forEach((entry) => {
+    const filePath = archiveFilePath(entry.archiveFile);
     const readBack = readRange(filePath, entry.byteOffset, entry.byteLength);
     if (contentHash(readBack) !== entry.contentHash) {
       throw new Error(
@@ -344,6 +374,8 @@ module.exports = {
   archiveDir,
   catalogPath,
   archiveFileName,
+  archiveFilePath,
+  listArchiveFiles,
   isInitialized,
   readRange,
   openArchive,
