@@ -595,6 +595,13 @@ mail after downloading, Gmail emptied KuK). The server runs at logon
 (`npm run autostart`), and `npm run index:rebuild` makes `archive/` +
 `config.js` a complete backup.
 
+**Old attachment blob store deleted (2026-12-06).** `attachments/` (4,905
+files, 822 MB from the July version) was unused since attachments are read
+from the stored message on demand. Before deleting it, every archived
+Thunderbird copy was parsed: all 4,905 files' SHA-256 matched an attachment
+in the archive. The `attachmentsDir` setting and
+`verifyAttachmentRetrieval.js` (its only user) were removed with it.
+
 **Sending (KuK only, via Cloud86).** A source with `identity` and `smtp`
 in the config can send (`backend/jmap/submission.js`); only KuK has them,
 so Bulwark offers one sender address. SMTP login is the source's own user

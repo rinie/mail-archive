@@ -3,7 +3,7 @@ const { configs, plugins } = require('eslint-config-airbnb-extended');
 module.exports = [
   {
     ignores: [
-      'node_modules/**', 'attachments/**', 'mail.duckdb*', 'archive/**', 'bulwark-lite/**',
+      'node_modules/**', 'mail.duckdb*', 'archive/**', 'bulwark-lite/**',
       'drafts/**', 'secrets/**', 'locations*/**', 'partition_*/**',
       'frontend/src/.observablehq/**', 'frontend/dist/**',
     ],
