@@ -4,9 +4,7 @@
 
 const path = require('node:path');
 
-// The Thunderbird profile directory itself -- used to find parent.lock,
-// one of the signals partitionMbox.js checks before it will touch a live
-// mbox file.
+// The Thunderbird profile directory.
 const profileDir = 'C:\\path\\to\\Thunderbird\\Profiles\\<profile>';
 
 // Root of one Thunderbird account's local mail store, e.g.
@@ -20,9 +18,6 @@ const dbPath = path.join(__dirname, '..', 'mail.duckdb');
 // in its Mail/<account> tree as a candidate folder in its own UI,
 // confirmed by direct observation, regardless of extension.
 const locationsDir = path.join(__dirname, '..', 'locations');
-const manifestPath = path.join(__dirname, 'partition_manifest.csv');
-const partitionBackupDir = path.join(__dirname, '..', 'partition_backups');
-const partitionJournalDir = path.join(__dirname, '..', 'partition_runs');
 // The archive (see archiveStore.js): <year>.mbox files plus catalog.csv,
 // labels.csv and tb_changes.csv -- every message ever seen, stored once.
 // Must be OUTSIDE Thunderbird's Mail tree (Thunderbird would show its
@@ -35,11 +30,7 @@ module.exports = {
   mailRootDir,
   dbPath,
   locationsDir,
-  manifestPath,
-  partitionBackupDir,
-  partitionJournalDir,
   archiveDir,
-  wsPort: 8787,
   // JMAP spike server (backend/jmap/jmapServer.js, `npm run jmap`): local-only
   // Basic-auth login for Bulwark, the port it listens on (127.0.0.1 only),
   // where the unzipped Bulwark Lite release lives, and where to write the

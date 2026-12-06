@@ -2,15 +2,13 @@
   "name": "mail-archive",
   "version": "0.1.0",
   "private": true,
-  "description": "Local mail archive: incremental mbox -> DuckDB indexer with a websocket-backed browser frontend.",
+  "description": "Personal mail archive: Thunderbird, Gmail and POP3 mail in year mbox files, indexed in DuckDB, read and sent with Bulwark over JMAP.",
   "type": "commonjs",
   "scripts": {
     "ingest": "node backend/ingest/runIngest.js",
     "archive:init": "node backend/ingest/archiveInit.js",
     "archive:verify": "node backend/ingest/verifyArchive.js",
     "index:rebuild": "node backend/ingest/rebuildIndex.js",
-    "unpartition": "node backend/ingest/unpartitionMbox.js",
-    "server": "node backend/server.js",
     "lint": "eslint .",
     "jmap": "node backend/jmap/jmapServer.js",
     "hidden": "node backend/ingest/hiddenMail.js",
@@ -20,11 +18,9 @@
   },
   "dependencies": {
     "@duckdb/node-api": "1.5.5-r.1",
-    "express": "^4.19.2",
     "imapflow": "2.12.2",
     "mailparser": "^3.7.1",
-    "nodemailer": "9.0.3",
-    "ws": "^8.18.0"
+    "nodemailer": "9.0.3"
   },
   "devDependencies": {
     "@stylistic/eslint-plugin": "^3.1.0",

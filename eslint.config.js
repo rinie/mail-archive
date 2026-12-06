@@ -4,8 +4,7 @@ module.exports = [
   {
     ignores: [
       'node_modules/**', 'mail.duckdb*', 'archive/**', 'bulwark-lite/**',
-      'drafts/**', 'secrets/**', 'locations*/**', 'partition_*/**',
-      'frontend/src/.observablehq/**', 'frontend/dist/**',
+      'drafts/**', 'secrets/**', 'locations*/**',
     ],
   },
   plugins.importX,
@@ -40,10 +39,5 @@ module.exports = [
     rules: {
       'n/no-sync': 'off',
     },
-  },
-  {
-    // Observable Framework's config is an ES module.
-    files: ['frontend/observablehq.config.js'],
-    languageOptions: { sourceType: 'module' },
   },
 ];

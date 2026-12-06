@@ -1,91 +1,122 @@
 # mail-archive
 
-Browse years of archived POP3 mail (living in Thunderbird `mbox` files)
-through a fast, custom web frontend — without ever opening Thunderbird for
-old mail again.
+A personal mail archive that never forgets. 26 years of Thunderbird mail plus
+Gmail and two POP3 accounts are collected into one archive of plain
+per-year `mbox` files, indexed in [DuckDB](https://duckdb.org/), and read
+(and, for one account, sent) in the browser with
+Bulwark over a small local
+[JMAP](https://jmap.io/) server.
 
-The `mbox` files stay the source of truth. A [DuckDB](https://duckdb.org/)
-database is a queryable, fully rebuildable derived index on top of them.
-Message and attachment content is never copied out of the `mbox` files: it's
-fetched on demand by seeking directly to a message's recorded byte range and
-re-parsing just that one message.
+- **The archive is the source of truth.** Every message ever seen is stored
+  once, byte for byte, in `archive/<year>.mbox` (per source:
+  `archive/<source>/<year>.mbox`). Closed years are written once and never
+  change again, so incremental backups skip them.
+- **Labels, not folders.** Thunderbird folders, Gmail labels and POP3
+  accounts all become labels, kept as an append-only event log. Deleting in
+  a client only hides mail; it stays in the archive.
+- **The index is disposable.** `mail.duckdb` can be rebuilt from the archive
+  at any time.
 
-## Why
-
-Thunderbird is a fine mail client but a slow, heavyweight way to search
-decades of old mail, and its `mbox` files grow forever as a single
-ever-appended file per folder. This project:
-
-- indexes every message's headers/body into DuckDB for instant search and
-  filtering by folder, date range, sender, or attachment presence,
-- serves that index to a lightweight browser frontend over a WebSocket,
-- and, once a live folder (e.g. `Inbox`) grows past a size threshold,
-  physically moves old, permanently-closed mail (a full past calendar year)
-  out of it into per-year archive files — so the live folder stays small and
-  backups of it stay cheap — while **Thunderbird keeps working normally**
-  for fetching new mail, and this project's own frontend keeps showing
-  `Inbox` as a single logical folder regardless of how many files it's
-  physically split across.
-
-See [CONTEXT.md](CONTEXT.md) for the full architecture writeup, the schema,
-every design decision and why it was made, and the bugs found and fixed
-along the way.
+See [CONTEXT.md](CONTEXT.md) for the design, every decision and why it was
+made, and the bugs found along the way.
 
 ## Architecture
 
 ```
-mbox files (physical, append-mostly; source of truth)
-      |
-      | incremental parser (Node.js)
-      v
-mail.duckdb (queryable index) + per-mbox-file location shards (byte ranges)
-      |
-      | @duckdb/node-api
-      v
-Node.js backend (WebSocket, named-query protocol — no raw SQL from client)
-      |
-      v
-Browser frontend (Observable Framework)
+Thunderbird mbox files    Gmail (IMAP)    POP3 accounts
+        |                      |                |
+        | ingest (read only)   | fetch (never deletes on the server)
+        v                      v                v
+archive/  <year>.mbox, catalog.csv, labels, keywords   <- back this up
+        |
+        v
+mail.duckdb  (search index, rebuildable)
+        |
+        v
+JMAP server (backend/jmap, 127.0.0.1:8790)  --SMTP-->  sending (KuK only)
+        |
+        v
+Bulwark Lite webmail at http://localhost:8790/
 ```
+
+The JMAP server runs ingest and fetch itself every few minutes (DuckDB
+allows only one process to open `mail.duckdb`, so there is no separate
+ingest process while the server runs).
 
 ## Requirements
 
-- Node.js
-- A local Thunderbird profile with one or more POP3/local `mbox` folders
+- Windows, Node.js
+- A Thunderbird profile (read only; this project never writes to it)
+- The Bulwark Lite release unzipped in
+  `bulwark-lite/`
 
 ## Setup
 
-```bash
+```cmd
 npm install
 copy backend\config.example.js backend\config.js
 ```
 
-Edit `backend/config.js` with your real Thunderbird profile directory and
-mail account folder (see the comments in `config.example.js` — it's
-gitignored since these paths can embed your OS username and mail domain).
+Edit `backend/config.js` (gitignored): the Thunderbird profile and mail
+folder, the JMAP login, and the mail sources to fetch. The comments in
+`config.example.js` explain each setting.
 
-## Usage
+Passwords are never in the config. Store each one, encrypted for your
+Windows user, under the name the source's `passwordSecret` gives:
 
-```bash
-npm run ingest
-npm run server
+```cmd
+npm run secret -- set gmail
+npm run secret -- check gmail
 ```
 
-`npm run ingest` incrementally parses any new mail since the last run (and
-partitions a live folder into per-year archives once it crosses the size
-threshold — CLI-only, never triggered by the server). `npm run server`
-starts the backend the frontend talks to.
+Gmail needs an app password (two-step verification on).
 
-```bash
-npm run lint
+First import of an existing Thunderbird profile, then the index:
+
+```cmd
+npm run archive:init
+npm run index:rebuild -- --replace
 ```
+
+## Running it
+
+```cmd
+npm run autostart -- install
+```
+
+starts the JMAP server now and at every logon (Windows Task Scheduler,
+restarted if it fails). Open http://localhost:8790/ and log in with the
+`jmapUser` / `jmapPassword` from the config. Also:
+`npm run autostart -- stop | restart | status | remove`.
+
+Without autostart: `npm run jmap`.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `npm run jmap` | JMAP server + Bulwark, with ingest/fetch every `ingestIntervalSeconds` |
+| `npm run autostart -- …` | install / stop / restart / status / remove the logon task |
+| `npm run ingest` | archive and index new Thunderbird mail once (server stopped) |
+| `npm run fetch` | fetch the configured sources once (server stopped) |
+| `npm run archive:init` | first import of a whole Thunderbird profile |
+| `npm run archive:verify` | check every archived message against the catalog |
+| `npm run index:rebuild` | build a new index from the archive; `-- --replace` swaps it in (server stopped) |
+| `npm run hidden -- list` | mail hidden by emptying Trash; `unhide <id>` brings it back |
+| `npm run secret -- set <name>` | store a password (`check <name>` tests it) |
+| `npm run lint` | ESLint |
+
+## Backups
+
+Back up `archive\` and `backend\config.js`, plus `secrets\` if you don't
+want to re-enter the passwords. Everything else is regenerated:
+`mail.duckdb` by `npm run index:rebuild -- --replace`, `locations\` by the next ingest.
+`drafts\` holds unsent drafts only.
 
 ## Status
 
-Actively developed against a real, 26-year personal mail archive — not a
-generic package meant for arbitrary reuse. Expect to read `CONTEXT.md` and
-adjust things to your own Thunderbird setup rather than treating this as a
-turnkey tool.
+Built for and running against one real personal archive, not a generic
+package. Expect to read `CONTEXT.md` and adapt it to your own setup.
 
 ## License
 
