@@ -1,10 +1,17 @@
-const { parseAddressList, TB_DELETED_MAILBOX_ID } = require('./jmapStore');
+const { parseAddressList, TB_DELETED_MAILBOX_ID, emailIdFor } = require('./jmapStore');
 const { MethodError } = require('./jmapErrors');
+const { contentHash } = require('../ingest/mboxParser');
+const { toMboxEntry } = require('../fetch/mboxWrap');
+const draftStore = require('./draftStore');
+const { buildMessage } = require('./compose');
+const submission = require('./submission');
 
 // JMAP (RFC 8620 core, RFC 8621 mail) method implementations for the
-// Bulwark spike, over a JmapStore. The only writes are Email/set changes to
-// keywords (read, flagged, ...) and mailboxIds (labels: archive, move,
-// trash); the archive itself is never modified.
+// Bulwark spike, over a JmapStore. Writes: Email/set changes to keywords
+// (read, flagged, ...) and mailboxIds (labels: archive, move, trash), drafts
+// (Email/set create, kept outside the archive), and sending
+// (EmailSubmission/set, submission.js), which archives the sent message.
+// Archived messages themselves are never modified.
 // Anything not implemented answers `unknownMethod`, which jmapServer.js
 // logs -- finding out what Bulwark actually needs is the point.
 
@@ -19,7 +26,7 @@ const MAILBOX_RIGHTS = {
   mayCreateChild: false,
   mayRename: false,
   mayDelete: false,
-  maySubmit: false,
+  maySubmit: true,
 };
 
 function checkAccount(args) {
@@ -428,7 +435,32 @@ async function emailGet(store, args) {
   };
 }
 
-// ---- Email/set (keywords only) ----
+// ---- blobs ----
+
+// { content, type } for a blobId: an upload (U...), a whole archived or
+// draft message (B<hash>), or one of its parts (B<hash>_t|h|a<n>).
+async function resolveBlob(store, blobId) {
+  const upload = draftStore.readUpload(blobId);
+  if (upload) return upload;
+  const match = /^B([0-9a-f]{64})(?:_(t|h|a\d+))?$/.exec(blobId || '');
+  const email = match && store.emailList.find((e) => e.hash === match[1]);
+  if (!email) return null;
+  if (!match[2]) return { content: store.readRfc822(email), type: 'message/rfc822' };
+  const parsed = await store.parse(email);
+  if (match[2] === 't' || match[2] === 'h') {
+    const parts = bodyParts(email, parsed);
+    return {
+      content: Buffer.from(parts.values[match[2]] || '', 'utf8'),
+      type: match[2] === 't' ? 'text/plain' : 'text/html',
+    };
+  }
+  const attachment = parsed.attachments[Number(match[2].slice(1))];
+  return attachment
+    ? { content: attachment.content, type: attachment.contentType || 'application/octet-stream' }
+    : null;
+}
+
+// ---- Email/set ----
 
 const unescapePointer = (text) => text.replace(/~1/g, '/').replace(/~0/g, '~');
 
@@ -465,16 +497,89 @@ function applyPatch(email, patch) {
   return { keywords, mailboxIds };
 }
 
-function emailSet(store, args) {
+// Email/set create: only drafts ($draft keyword). The message is built
+// from the JMAP object and kept in drafts/ (draftStore.js), not archived.
+async function createDraft(store, create) {
+  if (!create.keywords || !create.keywords.$draft) {
+    throw new MethodError('forbidden', 'Only drafts can be created; the archive is read-only');
+  }
+  const mailboxIds = Object.keys(create.mailboxIds || {}).filter((id) => create.mailboxIds[id]);
+  if (mailboxIds.length === 0) {
+    throw Object.assign(new MethodError('invalidProperties', 'A draft needs a mailbox'), {
+      properties: ['mailboxIds'],
+    });
+  }
+  mailboxIds.forEach((id) => {
+    if (!store.mailboxes.has(id) || id === TB_DELETED_MAILBOX_ID) {
+      throw Object.assign(new MethodError('invalidProperties', `Unknown mailbox ${id}`), {
+        properties: ['mailboxIds'],
+      });
+    }
+  });
+  const now = new Date();
+  const rfc822 = await buildMessage(create, {
+    resolveBlob: (blobId) => resolveBlob(store, blobId), date: now,
+  });
+  const entry = toMboxEntry(rfc822, now);
+  const hash = contentHash(entry);
+  const existing = store.allEmails.get(emailIdFor(hash));
+  if (existing) return { email: existing, isNew: false };
+  const keywords = {};
+  Object.entries(create.keywords).forEach(([keyword, on]) => {
+    if (on) keywords[keyword] = true;
+  });
+  const saved = draftStore.saveDraft(hash, entry, {
+    keywords,
+    mailboxIds: Object.fromEntries(mailboxIds.map((id) => [id, true])),
+    receivedAt: create.receivedAt || `${now.toISOString().slice(0, 19)}Z`,
+  });
+  const email = await store.addDraft(saved);
+  store.rebuildVisible();
+  return { email, isNew: true };
+}
+
+async function emailSet(store, args, ctx = { createdIds: {} }) {
   checkAccount(args);
   if (args.ifInState && args.ifInState !== store.state) throw new MethodError('stateMismatch');
   const oldState = store.state;
+  const created = {};
+  const notCreated = {};
+  const createdIds = [];
+  const touchedOnCreate = new Set();
+  // eslint-disable-next-line no-restricted-syntax
+  for (const [key, create] of Object.entries(args.create || {})) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const { email, isNew } = await createDraft(store, create);
+      ctx.createdIds[key] = email.id;
+      if (isNew) createdIds.push(email.id);
+      Object.keys(email.mailboxIds).forEach((id) => touchedOnCreate.add(id));
+      created[key] = {
+        id: email.id, blobId: `B${email.hash}`, threadId: `T${email.id.slice(1)}`, size: email.size,
+      };
+    } catch (err) {
+      notCreated[key] = {
+        type: err.type || 'invalidProperties',
+        description: err.message,
+        ...(err.properties ? { properties: err.properties } : {}),
+      };
+      if (!(err instanceof MethodError)) console.error('[Email/set create]', err);
+    }
+  }
+  if (createdIds.length > 0) {
+    store.commitChanges({
+      emailIds: createdIds, mailboxIds: Array.from(touchedOnCreate), createdIds,
+    });
+  }
+  const resolve = (id) => (typeof id === 'string' && id.startsWith('#')
+    ? ctx.createdIds[id.slice(1)] || id : id);
   const updated = {};
   const notUpdated = {};
   const changedIds = [];
   const touchedMailboxes = new Set();
   let keywordsChanged = false;
-  Object.entries(args.update || {}).forEach(([id, patch]) => {
+  Object.entries(args.update || {}).forEach(([rawId, patch]) => {
+    const id = resolve(rawId);
     const email = store.emails.get(id);
     if (!email) {
       notUpdated[id] = { type: 'notFound' };
@@ -500,7 +605,7 @@ function emailSet(store, args) {
   // client, kept in the archive with a HIDDEN_LABEL event.
   const destroyed = [];
   const notDestroyed = {};
-  (args.destroy || []).forEach((id) => {
+  (args.destroy || []).map(resolve).forEach((id) => {
     const email = store.emails.get(id);
     if (!email) {
       notDestroyed[id] = { type: 'notFound' };
@@ -512,15 +617,11 @@ function emailSet(store, args) {
   });
   if (keywordsChanged) store.saveKeywords();
   store.commitChanges({ emailIds: changedIds, mailboxIds: Array.from(touchedMailboxes) });
-  const notCreated = {};
-  Object.keys(args.create || {}).forEach((key) => {
-    notCreated[key] = { type: 'forbidden', description: 'The archive is read-only' };
-  });
   return {
     accountId: ACCOUNT_ID,
     oldState,
     newState: store.state,
-    created: null,
+    created: Object.keys(created).length > 0 ? created : null,
     updated,
     destroyed: destroyed.length > 0 ? destroyed : null,
     notCreated,
@@ -623,37 +724,8 @@ function searchSnippetGet(store, args) {
   };
 }
 
-function identityGet(store, args) {
-  checkAccount(args);
-  return {
-    accountId: ACCOUNT_ID, state: store.state, list: [], notFound: [],
-  };
-}
-
 function queryChanges() {
   throw new MethodError('cannotCalculateChanges');
-}
-
-// Bulwark asks for scheduled/undoable sends on startup even though the
-// session offers no submission capability; nothing is ever sent from here,
-// so the honest answer is "none".
-function emailSubmissionGet(store, args) {
-  checkAccount(args);
-  return {
-    accountId: ACCOUNT_ID, state: store.state, list: [], notFound: args.ids || [],
-  };
-}
-
-function emailSubmissionQuery(store, args) {
-  checkAccount(args);
-  return {
-    accountId: ACCOUNT_ID,
-    queryState: store.state,
-    canCalculateChanges: false,
-    position: 0,
-    ids: [],
-    ...(args.calculateTotal ? { total: 0 } : {}),
-  };
 }
 
 const METHODS = {
@@ -670,11 +742,12 @@ const METHODS = {
   'Thread/get': threadGet,
   'Thread/changes': threadChanges,
   'SearchSnippet/get': searchSnippetGet,
-  'Identity/get': identityGet,
-  'EmailSubmission/get': emailSubmissionGet,
-  'EmailSubmission/query': emailSubmissionQuery,
+  'Identity/get': submission.identityGet,
+  'EmailSubmission/get': submission.emailSubmissionGet,
+  'EmailSubmission/query': submission.emailSubmissionQuery,
+  'EmailSubmission/set': submission.emailSubmissionSet,
 };
 
 module.exports = {
-  ACCOUNT_ID, MethodError, METHODS, bodyParts,
+  ACCOUNT_ID, MethodError, METHODS, bodyParts, resolveBlob,
 };
