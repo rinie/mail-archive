@@ -118,8 +118,8 @@ function writeLocations(mboxFile, map) {
 // Merges `entries` (array of {messageId, byteOffset, byteLength}) into the
 // mbox file's location shard, overwriting any existing entry for the same
 // messageId. This must be called unconditionally for every message found
-// during any full rescan of a file (compaction fallback or a partition
-// rewrite) as well as ordinary incremental ingest -- never conditionally,
+// during any full rescan of a file (compaction fallback) as well as
+// ordinary incremental ingest -- never conditionally,
 // or a message that physically moved keeps a stale location forever (see
 // CONTEXT.md).
 function upsertLocations(mboxFile, entries) {
@@ -142,38 +142,9 @@ function replaceLocations(mboxFile, entries) {
   writeLocations(mboxFile, map);
 }
 
-// Renames a location entry from oldMessageId to newMessageId, keeping the
-// same byte range -- for when a message's *identity* changes (e.g.
-// correcting a synthetic id, see mboxParser.js) rather than its location.
-// A no-op if oldMessageId has no entry.
-function renameLocation(mboxFile, oldMessageId, newMessageId) {
-  const existing = readLocations(mboxFile);
-  const location = existing.get(oldMessageId);
-  if (!location) return;
-  existing.delete(oldMessageId);
-  existing.set(newMessageId, location);
-  writeLocations(mboxFile, existing);
-}
-
-// Looks up a single message's location. Used by on-demand retrieval.
-function getLocation(mboxFile, messageId) {
-  return readLocations(mboxFile).get(messageId) || null;
-}
-
-// Deletes a mbox file's location shard entirely -- for when the mbox file
-// itself stops existing (e.g. unpartitionMbox.js merging an archive file's
-// content into another file and removing the now-empty original).
-function deleteShard(mboxFile) {
-  const shardPath = shardPathFor(mboxFile);
-  fs.rmSync(shardPath, { force: true });
-}
-
 module.exports = {
   shardPathFor,
   readLocations,
   upsertLocations,
   replaceLocations,
-  renameLocation,
-  getLocation,
-  deleteShard,
 };

@@ -333,11 +333,7 @@ async function runIngest({ quiet = false } = {}) {
   return totals;
 }
 
-// Automatic partitioning used to run here after ingest; it's retired in
-// favour of the archive + Thunderbird trimming (see CONTEXT.md decision
-// record). partitionMbox.js stays until trimming replaces it, but nothing
-// calls it automatically any more -- so `npm run ingest` can never rewrite
-// a live Thunderbird mbox file.
+// Ingest only ever reads Thunderbird's mbox files; it never rewrites them.
 if (require.main === module) {
   runIngest().catch((err) => {
     console.error(err);

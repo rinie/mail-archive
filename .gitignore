@@ -6,13 +6,8 @@ locations/
 archive/
 secrets/
 bulwark-lite/
-partition_backups/
-partition_runs/
 backend/config.js
-backend/partition_manifest.csv
 *.log
-frontend/src/.observablehq/
-frontend/dist/
 locations.pre-*/
 jmap_methods_seen.json
 mail.duckdb.rebuild*

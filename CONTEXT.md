@@ -2,91 +2,73 @@
 
 ## Goal
 
-Browse years of archived POP3 mail (currently living in Thunderbird mbox files)
-through a custom frontend, without ever loading Thunderbird again for old mail.
-The mbox files stay as the source of truth. A DuckDB database is a queryable,
-rebuildable derived index. Ingestion is incremental: only new messages appended
-since the last run are parsed, with a safe fallback for the rare case Thunderbird
-compacts a file.
+One archive that never forgets, for all of the user's mail: 26 years of
+Thunderbird (POP3, xs4all) mail, Gmail, and the xs4all and KuK POP3
+accounts. Every message ever seen is stored once, byte for byte, in
+per-year mbox files under `archive/`; folders and Gmail labels become
+labels; deleting in a client only hides mail. A DuckDB index
+(`mail.duckdb`) makes it searchable and can be rebuilt from the archive at
+any time. Mail is read in the browser with Bulwark Lite over a small local
+JMAP server, which can also send as the KuK address.
 
-## Status
+## Status (2026-12-06)
 
-Backend scaffolded and the full real archive has been ingested (2026-07-23):
+Live and in daily use:
 
-- `backend/ingest/discoverMboxFiles.js`, `mboxParser.js`, `ingestState.js`,
-  `attachmentStore.js`, `runIngest.js` — implemented and working.
-- `backend/duckdbClient.js`, `queries.js`, `server.js` — implemented and
-  working (verified over a real websocket round trip).
-- `eslint.config.js` — flat config wired to `eslint-config-airbnb-extended`;
-  `backend/` lints clean.
-- `npm run ingest` has been run against the full real archive (27 mbox
-  files, all `.sbd` subfolders included): **21,387 messages**, **6,409
-  attachments** (822 MB deduped on disk), spanning 2000–2026. 2 messages
-  have no parseable `date_utc` (see the date-fallback bug below — one has
-  a genuinely ambiguous timezone abbreviation, one is missing a `Date:`
-  header entirely).
-- Fixed during that first full run: `mailparser`'s `from`/`to` fields come
-  back as an *array* of AddressObjects (not a single one) when a header
-  repeats — real in mail this old — and DuckDB's VARCHAR binder throws on
-  `undefined` (only accepts `string`/`null`). Fixed in `mboxParser.js`
-  (`addressText()` helper) plus a defensive `orNull()` normalization in
-  `runIngest.js`'s `insertMessage` so the next unforeseen field shape fails
-  soft instead of crashing the run. The crash-safety of the incremental
-  design held up as intended: the run resumed cleanly from the last
-  fully-committed file, no data loss or duplication.
-- Frontend (`frontend/src/index.md`) verified working in a real browser
-  against the full real archive: folder select, search box, and results
-  table all render and query correctly. One bug fixed to get there: an
-  explicit `import {Inputs} from "npm:@observablehq/inputs"` shadowed
-  Framework's automatically-injected `Inputs` global with something that
-  resolved to `undefined`, breaking every `Inputs.*` call. Framework
-  provides `Inputs` (and `d3`, `Plot`, etc.) to every cell without an
-  import — removed the import rather than fixing it. (Note: this session's
-  own sandboxed Browser pane tool can't composite frames, so Framework's
-  `requestAnimationFrame`-driven runtime never ticks there regardless of
-  page content — that's a tooling limitation of this session, unrelated to
-  the bug above, and doesn't affect a normal browser.)
-- Message detail pane, date-range filter, and attachments-only toggle:
-  wired up and confirmed working. Results and attachments tables are
-  bounded to a max-height scrollable container (sticky header) instead of
-  growing unbounded. HTML-only messages render inside a sandboxed
-  `<iframe sandbox="" srcdoc=...>` — verified directly (real htl, real DOM)
-  that a script injected into `srcdoc` cannot execute or touch the parent
-  page, which matters given 20+ years of archived mail could contain old
-  malicious HTML. Remote images inside that frame are not blocked; doing
-  so would need an explicit CSP and wasn't asked for.
-- **Silent wrong-date bug, found and fixed**: `mailparser` returns
-  `new Date()` (parse time, not message time) for a `Date:` header it
-  can't parse, instead of failing — indistinguishable from a real date
-  unless you know to look for it. Caught because a 20+-year-old message's
-  Date header can never legitimately land within seconds of "whenever
-  ingest happened to run." Confirmed against a real header in this
-  archive: `"Tue, 10 Jul 2001 16:30:07 C -0500"` — a stray token from a
-  broken sender mailer, affecting multiple unrelated senders/gateways in
-  this archive identically. `mboxParser.js` now has two narrow,
-  independently-verified repairs (the stray-token pattern above, and
-  spelled-out US timezone names like "Pacific Daylight Time," which
-  resolve DST unambiguously by name); anything else stays `null` rather
-  than guessed. Applied retroactively to the already-ingested database via
-  a one-off targeted re-parse-and-`UPDATE` (not a full re-ingest) — see
-  git history for the fix scripts used, not kept in the repo.
+- `archive/` holds every Thunderbird, Gmail, xs4all and KuK message
+  (~45k emails, ~50k copies, 7.6 GB); `npm run archive:verify` is clean.
+- The JMAP server (`backend/jmap/`) serves Bulwark at
+  http://localhost:8790/, runs ingest + fetch every 5 minutes, and starts
+  at logon (`npm run autostart`).
+- Sending works for KuK only, through Cloud86 SMTP; a real test message
+  arrived in Gmail.
+- Backups: `archive\` + `backend\config.js` (+ `secrets\`).
+  `npm run index:rebuild -- --replace` regenerates the index.
+- Retired: the Observable Framework frontend and its WebSocket server
+  (`server.js`, `queries.js`), mbox partitioning
+  (`partitionMbox.js`, `unpartitionMbox.js`, the manifest and
+  `messageLocator.js`), and the `attachments/` blob store. They are in git
+  history. Their sections below are kept as history.
 
-### Resolved open decisions (were flagged for Claude Code, now checked)
+### History: first ingest (2026-07-23)
 
-- **Mbox source paths**: confirmed via the actual Thunderbird profile on
-  this machine. The POP3 account is `pop.xs4all.nl`, profile
-  `y8cfewr6.slt`, root:
-  `%APPDATA%\Thunderbird\Profiles\y8cfewr6.slt\Mail\pop.xs4all.nl`.
-  This is a nested folder tree (Thunderbird's `<name>.sbd` convention for
-  subfolders — e.g. `AA.sbd/Sioen`, `Privé.sbd/Bruiloft`), not a flat list,
-  so `discoverMboxFiles.js` walks it recursively rather than hardcoding
-  file names. The old `ImapMail/imap.googlemail.com` account under the same
-  profile is empty/unused and is not part of this project's scope.
-- **Config vs. secrets**: the real mbox root path embeds the ISP domain and
-  the OS username, so it lives in `backend/config.js` (gitignored), not in
-  the repo. `backend/config.example.js` is the committed template.
+The first version only indexed Thunderbird's mbox files (21,387 messages,
+2000–2026) for a custom Observable frontend. Bugs found then that still
+matter for the parser:
 
-## Dynamic mbox partitioning + on-demand retrieval
+- `mailparser`'s `from`/`to` come back as an *array* of AddressObjects when
+  a header repeats, and DuckDB's VARCHAR binder throws on `undefined`.
+  Fixed with `addressText()` in `mboxParser.js` and `orNull()` in
+  `runIngest.js`'s `insertMessage`.
+- **Silent wrong-date bug**: `mailparser` returns `new Date()` (parse time)
+  for a `Date:` header it can't parse. Real example in this archive:
+  `"Tue, 10 Jul 2001 16:30:07 C -0500"`. `mboxParser.js` repairs that
+  stray-token pattern and spelled-out US timezone names; anything else
+  stays `null` rather than guessed.
+- HTML mail must be shown sandboxed (old mail can contain malicious HTML);
+  Bulwark does this now.
+
+### Resolved open decisions
+
+- **Mbox source paths**: the Thunderbird POP3 account is `pop.xs4all.nl`,
+  profile `y8cfewr6.slt`, root
+  `%APPDATA%\Thunderbird\Profiles\y8cfewr6.slt\Mail\pop.xs4all.nl`. It is a
+  nested folder tree (`<name>.sbd` subfolders), so `discoverMboxFiles.js`
+  walks it recursively. The profile's `ImapMail/imap.googlemail.com` is
+  unused; Gmail is fetched directly instead.
+- **Config vs. secrets**: real paths and logins live in `backend/config.js`
+  (gitignored); `backend/config.example.js` is the committed template.
+  Passwords are DPAPI-encrypted files in `secrets/`
+  (`npm run secret -- set <name>`), never in the config.
+
+## History: dynamic mbox partitioning (retired 2026-12-06)
+
+**Retired.** Replaced by the year-partitioned archive (see the decision
+record below): Thunderbird's files are only read now, never rewritten.
+The code (`partitionMbox.js`, `partitionManifest.js`,
+`unpartitionMbox.js`, `messageLocator.js`, `migrateToLocationIndex.js`)
+was removed and is in git history; it never ran on the live Inbox. Kept
+below because the bugs it uncovered and the location shards still matter.
 
 **Why**: `Inbox` grows forever (631 MB today) because Thunderbird treats it
 as one flat, ever-appended file — backing it up efficiently means old,
@@ -629,7 +611,8 @@ and stored password (Cloud86: `krachtuitkwetsbaarheid.nl`, port 465, SSL).
   upload, autosave, envelope and Bcc, attachment bytes, archived copy and
   labels, same id, search, rejected recipient, wrong From, discard), by
   writing and sending a message in Bulwark itself, and a draft surviving a
-  restart. Not yet sent through Cloud86 for real.
+  restart. A real test message through Cloud86 arrived in Gmail
+  (2026-12-06).
 
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
@@ -637,28 +620,34 @@ initial import of all 26 years with folders as labels, `tb_changes.csv`;
 4) optional per-message compression; 5) Bulwark/JMAP spike. The live Inbox
 is not touched until the user says so.
 
-## Architecture (Gutenberg/Semantic split)
+## Architecture
 
 ```
-mbox files (Gutenberg: physical, append-mostly)
-      |
-      | incremental parser (Node.js)
-      v
-DuckDB file: mail.duckdb (Semantic: queryable index)
-      |
-      | @duckdb/node-api (Neo client) — NOT the legacy duckdb node bindings
-      v
-Node.js backend process (Express or plain http, ws for the socket)
-      |
-      | WebSocket, named-query protocol (no raw SQL from client)
-      v
-Observable Framework page (Observable Inputs / Forms for filters)
-      browser — talks to the backend over ws://localhost:<port>
+Thunderbird mbox files       Gmail (IMAP)       xs4all / KuK (POP3)
+        |                         |                     |
+  ingest (read only)              +------ fetch --------+  (never deletes
+        |                                   |               on a server)
+        v                                   v
+archive/  <year>.mbox, <source>/<year>.mbox, catalog.csv,
+          labels.csv, label_events.csv, keywords.csv, source_flags.csv
+        |
+        | @duckdb/node-api (Neo client)
+        v
+mail.duckdb  (search index; rebuildable from archive/)
+        |
+        v
+JMAP server  backend/jmap/jmapServer.js  (127.0.0.1:8790, Basic auth)
+        |  also serves the Bulwark Lite static files
+        |  and sends KuK mail over Cloud86 SMTP
+        v
+Bulwark Lite in the browser
 ```
 
-No DuckDB-WASM here — this is local, single-user, native DuckDB, same reasoning
-as the earlier "socket instead of WASM" decision: full extension support, all
-cores/memory, no need to ship data into the browser.
+One process: DuckDB lets only one process open `mail.duckdb`, so the JMAP
+server runs ingest and fetch itself every `ingestIntervalSeconds`, and
+sending shares one lock with that tick (`archiveLock.js`). The CLI commands
+that write the index (`ingest`, `fetch`, `index:rebuild`) need the server
+stopped (`npm run autostart -- stop`).
 
 ## DuckDB schema
 
@@ -693,106 +682,62 @@ CREATE TABLE IF NOT EXISTS ingest_state (
 );
 ```
 
-`year`/`month` are plain columns, not physical Hive partitions — DuckDB prunes
-on them fine at this data volume without needing separate Parquet files. If a
-portable export is wanted later, add a one-off `COPY messages TO 'archive/'
-(FORMAT PARQUET, PARTITION_BY (year, month))` step — not required for v1.
+`year`/`month` are plain columns; DuckDB prunes on them fine at this
+volume. Where a message's bytes live is not in the index: the archive's
+`catalog.csv` records each copy's file, offset and length, and message and
+attachment content is read from there on demand. `attachments` has no FK
+to `messages`: DuckDB blocks `ALTER TABLE ... DROP COLUMN` on a table with a
+dependent FK, so consistency is kept by application code.
 
-`byte_offset`/`byte_length` (where a message's bytes currently live) are
-**not** in this schema — they live in the per-mbox-file location shards (see
-"Dynamic mbox partitioning" above), since a message's physical location
-changes on partitioning/compaction while its DuckDB row doesn't need to.
-`attachments` has no `blob_path`/foreign key: attachment content is fetched
-on demand by re-parsing the parent message's raw bytes
-(`messageLocator.js`), and the FK to `messages` was removed because DuckDB
-blocks `ALTER TABLE ... DROP COLUMN` on a table with a dependent FK —
-`message_id` consistency is maintained by application code, not the
-database.
+## Incremental ingestion of Thunderbird files
 
-## Incremental ingestion algorithm
+Ingest only reads Thunderbird's mbox files; it never writes them. For each
+mbox file:
 
-For each configured mbox file:
+1. Read its `ingest_state` row (none → full run from offset 0).
+2. Stat the file. Smaller than `file_size_at_run` → Thunderbird compacted
+   it: **full rescan**.
+3. Otherwise peek at `last_offset`: it must start a `From ` envelope line,
+   or the file was rewritten without shrinking: **full rescan**.
+4. Read from `last_offset` to EOF, split on `^From ` boundaries (mboxrd
+   `>From ` unescaping; never naive-split), parse each new message.
+5. Append any message the archive doesn't have yet (by content hash) to
+   `archive/<year>.mbox`, add the folder's label, index it.
+6. Save the new `last_offset` and `file_size_at_run`.
 
-1. Read `ingest_state` row for this path (if none, treat as first full run,
-   `last_offset = 0`).
-2. Stat the file. If `current_size < file_size_at_run` → file was compacted or
-   replaced. Go to **compaction fallback**.
-3. Otherwise, peek the bytes at `last_offset` — confirm they start a `From `
-   envelope line. If not → compaction happened without shrinking below the old
-   size (rare but possible). Go to **compaction fallback**.
-4. Read from `last_offset` to EOF, split on `^From ` boundaries (careful:
-   body lines are `>From `-escaped by mbox convention — do not naive-split),
-   parse each new message.
-5. For each parsed message: `INSERT ... ON CONFLICT (message_id) DO NOTHING`
-   (defends against any edge-case double-processing).
-6. Update `ingest_state` with new `last_offset` (= new EOF) and
-   `file_size_at_run`.
+A file written to within `ingestSettleSeconds` may be mid-write: its newest
+message waits for the next run.
 
-**Compaction fallback:** full scan of the mbox from offset 0, parse every
-message, `INSERT ... ON CONFLICT (message_id) DO NOTHING` against the existing
-table (Message-ID is the natural dedup key — falls back to a synthetic
-`<sha256(raw bytes)@local-synthetic>` id for the rare pre-2000-era message
-that lacks one, so the PRIMARY KEY constraint always has something to key
-on; content-hashed rather than position-based so the id stays stable if the
-message is later physically relocated — see "Dynamic mbox partitioning"
-above). Slower, but only triggers when compaction is detected, not on every
-run. Location shards are upserted unconditionally on every full rescan
-(compaction fallback or partition rewrite), never conditionally on whether
-the `INSERT` itself was a no-op — otherwise a relocated message keeps a
-stale byte offset forever.
+**Full rescan**: parse every message again; the content hash makes it
+idempotent. The per-file location shards in `locations/` (message ids per
+Thunderbird file) are compared with the rescan: a message gone from a
+folder but present in another was moved (label follows), one gone
+everywhere was deleted in Thunderbird (it keeps its folder labels and
+gets `:thunderbird-deleted`; the archive keeps it).
 
-Message boundary splitting and RFC822/MIME parsing are deliberately split:
-`backend/ingest/mboxParser.js` hand-rolls only the bespoke part (byte-exact
-`From `-line boundaries + mboxrd `>From ` unescaping, both needed for the
-offset math above); actual header/MIME/attachment parsing is delegated to
-`mailparser` rather than hand-rolled, since charset/encoding/multipart
-handling is a solved problem where a hand-rolled version risks silent data
-corruption on old mail.
+Boundary splitting is hand-rolled in `mboxParser.js` (byte-exact offsets
+are needed); header/MIME/attachment parsing is left to `mailparser`.
 
 ## Backend
 
-- Node.js, `@duckdb/node-api` (the Neo client) — do not use the older
-  `duckdb` npm package's callback-style API.
-- One persistent DuckDB connection, opened against `mail.duckdb` on startup.
-- No raw SQL accepted from the frontend. Instead, a small named-query map —
-  same pattern as the existing `routeMap.js` / `procedureMap.js` split from
-  the Oracle middleware project: query *names* and *params* come over the
-  wire, the actual SQL text lives server-side only.
-
-Named queries implemented in `backend/queries.js`:
-  - `messagesByDateRange(from, to, folder?, searchText?)`
-  - `messageById(messageId)` — full body + attachment list
-  - `folderSummary()` — counts per year/month for the sidebar
-  - `attachmentsForMessage(messageId)`
-
-- WebSocket layer (`ws` package): client sends
-  `{ type: 'query', name: 'messagesByDateRange', params: {...} }`, server
-  replies `{ type: 'result', name, rows }` or `{ type: 'error', message }`.
-  A `{ type: 'ingest' }` message triggers `runIngest()` and replies
-  `{ type: 'ingest_complete' }`.
-- DuckDB rows can carry `BigInt` (e.g. `COUNT(*)`); the server's JSON
-  serialization has a replacer that downcasts `bigint` to `number` — plain
-  `JSON.stringify` throws on `BigInt` otherwise.
-
-## Frontend
-
-`frontend/src/index.md` implements and has verified working (real browser,
-full archive) everything from the original plan except the optional
-ingest-notification item: a WebSocket connection opened on load, a folder
-select, a free-text search box, From/To date filters, an attachments-only
-toggle, a results table, and a message detail pane (click a row → full
-body + an attachments table via `messageById`).
-
-The results table and the detail pane's attachment list are hand-built
-HTML tables (`html` template literals), not `Inputs.table` — its
-checkbox-based single-selection didn't reliably update across row
-switches, so selection state is a `Mutable` set directly from each row's
-click handler instead (see the `Mutable` gotcha noted above).
-
-Not done, low priority: reusing the manifest-poll instinct from the Oracle
-project for "new mail ingested" notifications — was explicitly "skip
-unless useful," and the websocket already supports pushing an
-`ingest_complete` event instead of polling if this is ever wanted.
+- Node.js, `@duckdb/node-api` (the Neo client), one DuckDB instance per
+  process (`duckdbClient.js`).
+- `backend/ingest/`: the archive (`archiveStore.js`, `labelStore.js`,
+  `archiveLock.js`), Thunderbird ingest (`runIngest.js`, `mboxParser.js`,
+  `ingestState.js`, `locationIndex.js`, `discoverMboxFiles.js`), first
+  import (`archiveInit.js`), `verifyArchive.js`, `rebuildIndex.js`,
+  `hiddenMail.js`.
+- `backend/fetch/`: Gmail over IMAP (`imapSource.js`, labels from
+  `X-GM-LABELS`) and POP3 (`pop3Client.js`, `pop3Source.js`), per-source
+  state (`sourceState.js`), DPAPI secrets (`secrets.js`),
+  `recipientLabels` (`arrivals.js`). Never deletes or changes anything on a
+  server.
+- `backend/jmap/`: the JMAP server (RFC 8620/8621: Mailbox, Email, Thread,
+  SearchSnippet, Identity, EmailSubmission, blob upload/download), its
+  in-memory view of labels and keywords (`jmapStore.js`), drafts
+  (`draftStore.js`, in `drafts/`, not archived), message building
+  (`compose.js`) and sending (`submission.js`), and the logon task
+  (`autostart.js`, `start-jmap.cmd`).
 
 ## Conventions to follow (standing preferences)
 
@@ -803,47 +748,39 @@ unless useful," and the websocket already supports pushing an
 - `eslint-config-airbnb-extended` as the ESLint config.
 - No positional `ORDER BY` in any generated SQL — always named columns.
 - `cmd`, not PowerShell/bash, for any Windows-side commands in scripts/docs.
+- Never delete mail on a server; never write to the Thunderbird profile.
 
 ## File layout
 
 ```
 mail-archive/
   backend/
-    server.js              # ws + http bootstrap
-    duckdbClient.js         # Neo client connection, schema init
-    queries.js              # named-query map (routeMap-equivalent)
-    config.js               # gitignored — real local mbox/db paths
+    config.js              # gitignored: real paths, logins, sources
     config.example.js       # committed template
-    ingest/
-      discoverMboxFiles.js  # walks Mail/<account> incl. *.sbd subfolders
-      mboxParser.js          # From-line splitting, header/body parsing
-      ingestState.js         # offset read/write, compaction detection
-      locationIndex.js       # per-mbox-file location shards (source of truth)
-      messageLocator.js      # on-demand retrieval by byte range
-      partitionMbox.js        # moves closed-year mail out of live Inbox
-      partitionManifest.js    # physical archive file <-> logical folder CSV
-      unpartitionMbox.js      # inverse of partitionMbox.js (manual, own CLI)
-      runIngest.js            # CLI entry point (ingest, then partition)
-  locations/                 # gitignored — location shards (regenerable)
-  partition_backups/         # gitignored — pre-partition backups
-  partition_runs/            # gitignored — partition rename journals
-  frontend/
-    (Observable Framework project — not yet initialized)
+    configLoader.js
+    duckdbClient.js         # Neo client, schema
+    ingest/                 # archive, Thunderbird ingest, rebuild, verify
+    fetch/                  # Gmail IMAP, POP3, secrets
+    jmap/                   # JMAP server, sending, drafts, autostart
+  archive/                  # gitignored: THE archive -- back this up
+  locations/                # gitignored: per-Thunderbird-file message ids
+  drafts/                   # gitignored: unsent drafts + uploads
+  secrets/                  # gitignored: DPAPI-encrypted passwords
+  bulwark-lite/             # gitignored: Bulwark Lite release
+  mail.duckdb               # gitignored: the index
+  jmap-server.log           # gitignored: autostart server output
   eslint.config.js
-  mail.duckdb                # gitignored — the database file itself
-  backend/partition_manifest.csv  # physical archive file -> logical folder
-  CONTEXT.md                 # this file, kept updated as the handover doc
+  CONTEXT.md                # this file
 ```
 
 ## Running it
 
-```bash
+```cmd
 npm install
-npm run ingest
-npm run server
-npm run lint
+npm run secret -- set <name>
+npm run autostart -- install
 ```
 
-`backend/config.js` must exist first — copy `backend/config.example.js` and
-fill in the real `mailRootDir` (see "Resolved open decisions" above for this
-machine's actual path).
+`backend/config.js` must exist first (copy `config.example.js`). A fresh
+setup runs `npm run archive:init` and `npm run index:rebuild -- --replace`
+before starting the server. See README.md for all commands.
