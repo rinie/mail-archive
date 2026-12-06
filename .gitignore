@@ -15,3 +15,4 @@ backend/partition_manifest.csv
 frontend/src/.observablehq/
 frontend/dist/
 locations.pre-*/
+jmap_methods_seen.json
