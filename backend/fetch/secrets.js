@@ -26,7 +26,9 @@ function secretPath(name) {
   return path.join(secretsDir(), `${name}.dpapi`);
 }
 
-const READ_SCRIPT = '$s = Get-Content -Raw -LiteralPath $env:MAIL_ARCHIVE_SECRET_FILE '
+// Set-Content ends the file with a newline, which ConvertTo-SecureString
+// rejects ("input string was not in a correct format"), so trim it.
+const READ_SCRIPT = '$s = (Get-Content -Raw -LiteralPath $env:MAIL_ARCHIVE_SECRET_FILE).Trim() '
   + '| ConvertTo-SecureString; '
   + '[Runtime.InteropServices.Marshal]::PtrToStringBSTR('
   + '[Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))';
