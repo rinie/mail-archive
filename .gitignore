@@ -14,3 +14,4 @@ backend/partition_manifest.csv
 *.log
 frontend/src/.observablehq/
 frontend/dist/
+locations.pre-*/
