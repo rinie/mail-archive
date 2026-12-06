@@ -77,4 +77,6 @@ async function openConnection(dbPath) {
   return (await getInstance(dbPath)).connect();
 }
 
-module.exports = { getConnection, openConnection, toTimestampParam };
+module.exports = {
+  SCHEMA_SQL, getConnection, openConnection, toTimestampParam,
+};
