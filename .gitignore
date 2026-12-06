@@ -17,3 +17,4 @@ frontend/dist/
 locations.pre-*/
 jmap_methods_seen.json
 mail.duckdb.rebuild*
+drafts/

@@ -6,14 +6,18 @@ const { loadJmapStore } = require('./jmapStore');
 const { runIngest } = require('../ingest/runIngest');
 const { runFetchers } = require('../fetch/runFetch');
 const archiveStore = require('../ingest/archiveStore');
+const { withArchiveLock } = require('../ingest/archiveLock');
+const draftStore = require('./draftStore');
+const { sendingSources } = require('./submission');
 const {
-  ACCOUNT_ID, MethodError, METHODS, bodyParts,
+  ACCOUNT_ID, MethodError, METHODS, resolveBlob,
 } = require('./jmapMethods');
 
 // Minimal JMAP server for the Bulwark spike (see CONTEXT.md). Serves:
 //   GET  /.well-known/jmap            session (Basic auth)
 //   POST /jmap/api                    method calls, with back-references
 //   GET  /jmap/download/{acc}/{blob}/{name}?accept=type
+//   POST /jmap/upload/{acc}/           attachments for drafts (drafts/uploads)
 //   GET  /jmap/eventsource            push channel (pings only)
 //   GET  /config.json                 Bulwark Lite runtime config
 //   GET  /*                           Bulwark Lite static files (config.bulwarkDir)
@@ -27,6 +31,8 @@ const {
 //   node backend/jmap/jmapServer.js        (npm run jmap)
 
 const MAX_CALLS_IN_REQUEST = 64;
+// Uploads are attachments for mail sent over SMTP; Cloud86 takes 25 MB.
+const MAX_UPLOAD_BYTES = 25000000;
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -99,12 +105,16 @@ function baseUrl(req) {
   return `http://${req.headers.host}`;
 }
 
+const SUBMISSION = 'urn:ietf:params:jmap:submission';
+
 function sessionObject(req, store) {
   const base = baseUrl(req);
+  // Sending is offered only when an account has identity + smtp settings.
+  const canSend = sendingSources().length > 0;
   return {
     capabilities: {
       'urn:ietf:params:jmap:core': {
-        maxSizeUpload: 0,
+        maxSizeUpload: MAX_UPLOAD_BYTES,
         maxConcurrentUpload: 1,
         maxSizeRequest: 10000000,
         maxConcurrentRequests: 8,
@@ -114,6 +124,7 @@ function sessionObject(req, store) {
         collationAlgorithms: ['i;ascii-casemap', 'i;unicode-casemap'],
       },
       'urn:ietf:params:jmap:mail': {},
+      ...(canSend ? { [SUBMISSION]: {} } : {}),
     },
     accounts: {
       [ACCOUNT_ID]: {
@@ -129,12 +140,16 @@ function sessionObject(req, store) {
             emailQuerySortOptions: ['receivedAt', 'sentAt', 'size', 'from', 'to', 'subject'],
             mayCreateTopLevelMailbox: false,
           },
+          ...(canSend ? {
+            [SUBMISSION]: { maxDelayedSend: 0, submissionExtensions: {} },
+          } : {}),
         },
       },
     },
     primaryAccounts: {
       'urn:ietf:params:jmap:core': ACCOUNT_ID,
       'urn:ietf:params:jmap:mail': ACCOUNT_ID,
+      ...(canSend ? { [SUBMISSION]: ACCOUNT_ID } : {}),
     },
     username: config.jmapUser,
     apiUrl: `${base}/jmap/api`,
@@ -203,15 +218,22 @@ async function handleApi(req, res, store) {
   store.refreshLabelsIfChanged();
 
   const responses = [];
+  // Creation ids ("#draft") shared by the calls of one request, and extra
+  // responses a method adds (EmailSubmission/set's implicit Email/set).
+  const ctx = { createdIds: {}, extraResponses: [], methods: METHODS };
   // eslint-disable-next-line no-restricted-syntax
   for (const [name, args, callId] of request.methodCalls) {
     const method = METHODS[name];
     try {
       if (!method) throw new MethodError('unknownMethod', `${name} is not implemented`);
       const resolved = resolveReferences(args, responses);
+      ctx.extraResponses = [];
       // eslint-disable-next-line no-await-in-loop
-      const result = await method(store, resolved);
+      const result = await method(store, resolved, ctx);
       responses.push([name, result, callId]);
+      ctx.extraResponses.forEach(([extraName, extra]) => {
+        responses.push([extraName, extra, callId]);
+      });
       logCall(name, resolved, 'ok');
     } catch (err) {
       const type = err instanceof MethodError ? err.type : 'serverFail';
@@ -225,35 +247,42 @@ async function handleApi(req, res, store) {
 
 async function handleDownload(req, res, store, url) {
   const [, , , accountId, blobId, name] = url.pathname.split('/').map(decodeURIComponent);
-  const match = /^B([0-9a-f]{64})(?:_(t|h|a\d+))?$/.exec(blobId || '');
-  const email = match && store.emailList.find((e) => e.hash === match[1]);
-  if (accountId !== ACCOUNT_ID || !email) {
+  const blob = accountId === ACCOUNT_ID ? await resolveBlob(store, blobId) : null;
+  if (!blob) {
     send(res, 404, 'Blob not found', corsHeaders(req));
     return;
   }
   const accept = url.searchParams.get('accept') || 'application/octet-stream';
-  let data;
-  if (!match[2]) {
-    data = store.readRfc822(email);
-  } else {
-    const parts = bodyParts(email, await store.parse(email));
-    if (match[2] === 't' || match[2] === 'h') {
-      data = Buffer.from(parts.values[match[2]] || '', 'utf8');
-    } else {
-      const attachment = (await store.parse(email)).attachments[Number(match[2].slice(1))];
-      if (!attachment) {
-        send(res, 404, 'Blob not found', corsHeaders(req));
-        return;
-      }
-      data = attachment.content;
-    }
-  }
+  const data = blob.content;
   send(res, 200, data, {
     ...corsHeaders(req),
     'Content-Type': accept,
     'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name || 'download')}`,
     'Cache-Control': 'private, immutable, max-age=31536000',
   });
+}
+
+async function handleUpload(req, res, url) {
+  const accountId = decodeURIComponent(url.pathname.split('/')[3] || '');
+  if (accountId !== ACCOUNT_ID) {
+    send(res, 404, { type: 'urn:ietf:params:jmap:error:notFound', status: 404 }, corsHeaders(req));
+    return;
+  }
+  const chunks = [];
+  let size = 0;
+  // eslint-disable-next-line no-restricted-syntax
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_UPLOAD_BYTES) {
+      const error = { type: 'urn:ietf:params:jmap:error:limit', limit: 'maxSizeUpload' };
+      send(res, 413, error, corsHeaders(req));
+      return;
+    }
+    chunks.push(chunk);
+  }
+  const type = (req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
+  const saved = draftStore.saveUpload(Buffer.concat(chunks), type);
+  send(res, 201, { accountId, ...saved }, corsHeaders(req));
 }
 
 function handleEventSource(req, res, url, store) {
@@ -347,10 +376,13 @@ function startIngestLoop(store) {
     running = true;
     const started = Date.now();
     try {
-      const totals = await runIngest({ quiet: true });
-      // Then the accounts this project fetches itself (config.sources).
-      const fetched = await runFetchers({ quiet: true });
-      const added = await store.syncFromArchive();
+      // Under the archive lock: sending archives the sent copy the same way.
+      const { totals, fetched, added } = await withArchiveLock(async () => {
+        const ingested = await runIngest({ quiet: true });
+        // Then the accounts this project fetches itself (config.sources).
+        const fetchTotals = await runFetchers({ quiet: true });
+        return { totals: ingested, fetched: fetchTotals, added: await store.syncFromArchive() };
+      });
       if (totals.parsed > 0 || added > 0 || totals.changes.length > 0 || totals.deferred > 0
         || fetched.fetched > 0) {
         console.log(
@@ -401,6 +433,8 @@ async function main() {
         await handleApi(req, res, store);
       } else if (url.pathname.startsWith('/jmap/download/')) {
         await handleDownload(req, res, store, url);
+      } else if (url.pathname.startsWith('/jmap/upload/') && req.method === 'POST') {
+        await handleUpload(req, res, url);
       } else if (url.pathname === '/jmap/eventsource') {
         handleEventSource(req, res, url, store);
       } else if (url.pathname.startsWith('/jmap/')) {

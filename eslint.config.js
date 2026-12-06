@@ -1,7 +1,13 @@
 const { configs, plugins } = require('eslint-config-airbnb-extended');
 
 module.exports = [
-  { ignores: ['node_modules/**', 'attachments/**', 'mail.duckdb*'] },
+  {
+    ignores: [
+      'node_modules/**', 'attachments/**', 'mail.duckdb*', 'archive/**', 'bulwark-lite/**',
+      'drafts/**', 'secrets/**', 'locations*/**', 'partition_*/**',
+      'frontend/src/.observablehq/**', 'frontend/dist/**',
+    ],
+  },
   plugins.importX,
   plugins.stylistic,
   plugins.node,
@@ -34,5 +40,10 @@ module.exports = [
     rules: {
       'n/no-sync': 'off',
     },
+  },
+  {
+    // Observable Framework's config is an ES module.
+    files: ['frontend/observablehq.config.js'],
+    languageOptions: { sourceType: 'module' },
   },
 ];

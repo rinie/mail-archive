@@ -10,6 +10,7 @@ const { readCsv, writeCsvAtomic } = require('../ingest/csvUtil');
 const { unwrapEnvelope } = require('../ingest/mboxParser');
 const { MethodError } = require('./jmapErrors');
 const { loadSourceFlags } = require('../fetch/arrivals');
+const draftStore = require('./draftStore');
 
 // In-memory JMAP view of the archive, for the Bulwark spike (read-mostly).
 //
@@ -36,6 +37,10 @@ const { loadSourceFlags } = require('../fetch/arrivals');
 //   Email shows the labels of all copies, and label changes apply to all.
 // - Emptying Trash / permanent delete (Email/set destroy) adds the
 //   HIDDEN_LABEL: to the client the email is destroyed, the archive keeps
+// - Drafts (Email/set create with $draft) are not archived: they live in
+//   drafts/ (draftStore.js) as Emails with `draft: true`, their own
+//   keywords and mailboxIds, and are really deleted when discarded. When a
+//   draft is sent, its exact bytes are archived, so it keeps its email id.
 //   it (allEmails holds every archived email; emails/emailList only the
 //   visible ones).
 // - Threads: one email per thread for now (References/In-Reply-To are not
@@ -55,7 +60,8 @@ const ROLE_BY_LABEL = {
 };
 // Mailboxes a Gmail-style client expects even when empty: Bulwark's "e"
 // needs a mailbox with role archive, Delete needs one with role trash.
-const SYSTEM_LABELS = ['Inbox', 'Archive', 'Trash'];
+// Sending needs role sent and drafts mailboxes.
+const SYSTEM_LABELS = ['Inbox', 'Archive', 'Trash', 'Sent', 'Drafts'];
 const MOZ_FLAG_KEYWORDS = [
   [0x0001, '$seen'],
   [0x0002, '$answered'],
@@ -224,9 +230,60 @@ class JmapStore {
     this.buildMailboxes();
     this.addCatalogEntries(catalog, byMessageId);
     this.catalogCount = catalog.length;
+    await Promise.all(draftStore.listDrafts().map((saved) => this.addDraft(saved)));
     this.rebuildVisible();
     this.recountMailboxes();
     return this;
+  }
+
+  // A draft saved by draftStore ({ hash, filePath, size, meta }) as an Email.
+  // Call rebuildVisible() afterwards.
+  async addDraft(saved) {
+    const raw = archiveStore.readRange(saved.filePath, 0, saved.size);
+    const parsed = await simpleParser(unwrapEnvelope(raw));
+    const addresses = (field) => parseAddressList(field && field.text);
+    const attachments = (parsed.attachments || []).filter((a) => !a.related);
+    const email = {
+      id: emailIdFor(saved.hash),
+      hash: saved.hash,
+      members: [saved.hash],
+      draft: true,
+      messageId: parsed.messageId || null,
+      filePath: saved.filePath,
+      byteOffset: 0,
+      byteLength: saved.size,
+      mailboxIds: { ...saved.meta.mailboxIds },
+      startKeywords: {},
+      keywords: { ...saved.meta.keywords },
+      receivedAt: saved.meta.receivedAt,
+      sortTime: Date.parse(saved.meta.receivedAt),
+      from: addresses(parsed.from),
+      to: addresses(parsed.to),
+      subject: parsed.subject ?? null,
+      preview: (parsed.text || '').replace(/s+/g, ' ').trim().slice(0, 256),
+      hasAttachment: attachments.length > 0,
+      size: saved.size,
+    };
+    this.parseCache.delete(email.id);
+    this.allEmails.set(email.id, email);
+    return email;
+  }
+
+  // Forgets a draft (discarded, or archived because it was sent); with
+  // deleteFiles also removes it from drafts/. Returns its mailbox ids.
+  dropDraft(email, { deleteFiles = true } = {}) {
+    if (deleteFiles) draftStore.removeDraft(email.hash);
+    this.allEmails.delete(email.id);
+    this.parseCache.delete(email.id);
+    this.rebuildVisible();
+    return Object.keys(email.mailboxIds);
+  }
+
+  // eslint-disable-next-line class-methods-use-this
+  saveDraftMeta(email) {
+    draftStore.saveDraftMeta(email.hash, {
+      keywords: email.keywords, mailboxIds: email.mailboxIds, receivedAt: email.receivedAt,
+    });
   }
 
   // Starting keywords of all copies (union), then the client's own changes,
@@ -367,6 +424,7 @@ class JmapStore {
   // out copies deleted in Thunderbird; only "Deleted in Thunderbird" when
   // every copy was.
   mailboxIdsFor(email) {
+    if (email.draft) return email.mailboxIds;
     const isDeleted = (hash) => this.labels.has(hash, labelStore.TB_DELETED_LABEL);
     const live = email.members.filter((hash) => !isDeleted(hash));
     if (live.length === 0) return { [TB_DELETED_MAILBOX_ID]: true };
@@ -428,6 +486,7 @@ class JmapStore {
   // Email/set destroy: hide instead of deleting -- the archive never
   // forgets. Returns the mailboxes the email was in.
   hideEmail(email) {
+    if (email.draft) return this.dropDraft(email);
     const mailboxIds = Object.keys(email.mailboxIds);
     email.members.forEach((hash) => this.labels.add(hash, labelStore.HIDDEN_LABEL));
     this.labels.save();
@@ -449,6 +508,15 @@ class JmapStore {
       }
     });
     const visible = new Set(Object.keys(email.mailboxIds));
+    if (email.draft) {
+      if (target.has(TB_DELETED_MAILBOX_ID)) {
+        throw new MethodError('invalidProperties', 'Only Thunderbird can mark a message deleted');
+      }
+      const ids = Array.from(target).map((id) => [id, true]);
+      email.mailboxIds = Object.fromEntries(ids); // eslint-disable-line no-param-reassign
+      this.saveDraftMeta(email);
+      return Array.from(new Set([...visible, ...target]));
+    }
     if (target.has(TB_DELETED_MAILBOX_ID) && !visible.has(TB_DELETED_MAILBOX_ID)) {
       throw new MethodError('invalidProperties', 'Only Thunderbird can mark a message deleted');
     }
@@ -501,6 +569,11 @@ class JmapStore {
 
   // Applies keyword changes from Email/set; persists them to keywords.csv.
   setKeywords(email, keywords) {
+    if (email.draft) {
+      email.keywords = { ...keywords }; // eslint-disable-line no-param-reassign
+      this.saveDraftMeta(email);
+      return;
+    }
     const before = email.keywords;
     const override = this.overrides.get(email.hash) || {};
     new Set([...Object.keys(before), ...Object.keys(keywords)]).forEach((keyword) => {
@@ -592,6 +665,8 @@ async function loadJmapStore() {
 
 module.exports = {
   loadJmapStore,
+  emailIdFor,
+  mailboxIdFor,
   parseAddressList,
   keywordsFromHeaders,
   TB_DELETED_MAILBOX_ID,

@@ -587,6 +587,43 @@ Bulwark. Steps 1-3 are done:
   verification on) or OAuth (not implemented yet); the Cloud86 POP3 host;
   check how much is still on each POP3 server. Then the live switch-over.
 
+**Live switch-over (2026-12-06).** Done with the user's go: `archive:init`
+on the real profile (22,821 messages from 22,919 Thunderbird copies), index
+rebuilt, Gmail backfill (27,094 messages, 6.0 GB, ~2 h), xs4all and KuK
+POP3 connected (their servers were nearly empty: Thunderbird deletes xs4all
+mail after downloading, Gmail emptied KuK). The server runs at logon
+(`npm run autostart`), and `npm run index:rebuild` makes `archive/` +
+`config.js` a complete backup.
+
+**Sending (KuK only, via Cloud86).** A source with `identity` and `smtp`
+in the config can send (`backend/jmap/submission.js`); only KuK has them,
+so Bulwark offers one sender address. SMTP login is the source's own user
+and stored password (Cloud86: `krachtuitkwetsbaarheid.nl`, port 465, SSL).
+- Drafts are NOT archived: Bulwark autosaves a new version every few
+  seconds and discards the old one, and the archive never forgets. They live
+  in `drafts/` (`draftStore.js`, one `.eml` + `.json` each, plus
+  `drafts/uploads/` for attachments) and are really deleted when discarded
+  or sent. They survive a server restart.
+- `compose.js` builds the message from Bulwark's JMAP object with
+  nodemailer's composer (text, HTML, attachments, inline images, reply
+  headers). The draft bytes keep Bcc; what goes out over SMTP is the same
+  message without the Bcc header, Bcc recipients only in the envelope.
+- On success the exact draft bytes are archived in `kuk/<year>.mbox`
+  (indexed, `$seen`, labels `Sent` + `kuk/Sent`), so the email keeps its
+  id and moves from Drafts to Sent. The JMAP side follows RFC 8621:
+  `EmailSubmission/set` with `onSuccessUpdateEmail` and the implicit
+  `Email/set` response, creation ids across calls (`#c`), deliveryStatus
+  per recipient, `invalidRecipients` / `forbiddenFrom` /
+  `forbiddenToSend` errors (the draft stays). Mail is sent immediately:
+  no scheduled or undoable sending.
+- Sending and the ingest/fetch tick share one lock (`archiveLock.js`), so
+  they never append to the archive or write the index at the same time.
+- Tested on the scratch copy against a local test SMTP server (29 checks:
+  upload, autosave, envelope and Bcc, attachment bytes, archived copy and
+  labels, same id, search, rejected recipient, wrong From, discard), by
+  writing and sending a message in Bulwark itself, and a draft surviving a
+  restart. Not yet sent through Cloud86 for real.
+
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
 3) Thunderbird trimming, tested on copies (original / trimmed / restored);

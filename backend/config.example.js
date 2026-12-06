@@ -76,6 +76,9 @@ module.exports = {
     // {
     //   id: 'kuk', type: 'pop3', host: '<your Cloud86 POP3 host>', port: 995,
     //   user: 'you@example.nl', passwordSecret: 'kuk', labelPrefix: 'kuk',
+    //   // Optional: send mail as this address from Bulwark (same login).
+    //   identity: { name: 'Your Name', email: 'you@example.nl' },
+    //   smtp: { host: '<your SMTP host>', port: 465, secure: true },
     // },
   ],
   fetchBudgetPerRun: 2000,
@@ -85,4 +88,6 @@ module.exports = {
     // { address: 'example.nl', label: 'kuk/Inbox' },
   ],
   secretsDir: path.join(__dirname, '..', 'secrets'),
+  // Drafts and attachments uploaded while writing mail (not the archive).
+  draftsDir: path.join(__dirname, '..', 'drafts'),
 };
