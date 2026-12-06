@@ -70,7 +70,10 @@ async function runFetchers({
       }
     } catch (err) {
       totals.errors += 1;
-      console.error(`[fetch ${source.id}] failed: ${err.message}`);
+      // imapflow says only "Command failed"; the server's reason (e.g.
+      // Gmail's "Application-specific password required") is in responseText.
+      const reason = err.responseText ? ` (server: ${err.responseText})` : '';
+      console.error(`[fetch ${source.id}] failed: ${err.message}${reason}`);
     }
   }
   return totals;
