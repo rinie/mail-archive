@@ -106,7 +106,7 @@ function replaceLiveIndex(builtPath) {
     } catch (err) {
       throw new Error(
         `Could not move the live index aside (${err.code}); is the JMAP server running? `
-        + 'Stop it first: Stop-ScheduledTask -TaskName \'mail-archive JMAP server\'',
+        + 'Stop it first: npm run autostart -- stop',
       );
     }
     if (fs.existsSync(`${live}.wal`)) fs.renameSync(`${live}.wal`, `${kept}.wal`);
