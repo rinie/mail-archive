@@ -14,7 +14,8 @@
     "jmap": "node backend/jmap/jmapServer.js",
     "hidden": "node backend/ingest/hiddenMail.js",
     "fetch": "node backend/fetch/runFetch.js",
-    "secret": "node backend/fetch/secrets.js"
+    "secret": "node backend/fetch/secrets.js",
+    "autostart": "node backend/jmap/autostart.js"
   },
   "dependencies": {
     "@duckdb/node-api": "1.5.5-r.1",
