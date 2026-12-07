@@ -132,7 +132,13 @@ Back up `archive\` and `backend\config.js`, with the JMAP server stopped
 (`npm run autostart -- stop`, afterwards `restart`): a year file and
 `catalog.csv` copied between a fetch's two writes don't match. Each
 `recent.mbox` changes all the time and is copied on every run; mail deleted
-in Gmail leaves a mirrored backup at its next run too. Passwords are in the system
+in Gmail leaves a mirrored backup at its next run too.
+
+`backup.cmd [target]` does exactly that with robocopy (default target
+`E:\mail-archive`): it checks that the drive is there and the archive isn't
+empty, stops the server, mirrors `archive\` plus `backend\config.js` and
+`drafts\`, starts the server again (also after a failed copy) and logs to
+`<target>\backup.log`. Exit code 0 means no errors. Passwords are in the system
 password store, not in a file: on a new computer you enter them again with
 `npm run secret -- set <name>` (a Gmail app password can simply be
 regenerated). Everything else is regenerated:
