@@ -22,7 +22,8 @@ Live and in daily use:
   at logon (`npm run autostart`).
 - Sending works for KuK only, through Cloud86 SMTP; a real test message
   arrived in Gmail.
-- Backups: `archive\` + `backend\config.js` (+ `secrets\`).
+- Backups: `archive\` + `backend\config.js`; passwords are in the system
+  password store (entered again on a new computer).
   `npm run index:rebuild -- --replace` regenerates the index.
 - Retired: the Observable Framework frontend and its WebSocket server
   (`server.js`, `queries.js`), mbox partitioning
@@ -58,8 +59,8 @@ matter for the parser:
   unused; Gmail is fetched directly instead.
 - **Config vs. secrets**: real paths and logins live in `backend/config.js`
   (gitignored); `backend/config.example.js` is the committed template.
-  Passwords are DPAPI-encrypted files in `secrets/`
-  (`npm run secret -- set <name>`), never in the config.
+  Passwords are in the system password store (`npm run secret -- set
+  <name>`), never in the config (see "Portable secrets").
 
 ## History: dynamic mbox partitioning (retired 2026-12-06)
 
@@ -541,7 +542,8 @@ Bulwark. Steps 1-3 are done:
   fetched it, so KuK mail Gmail collected also lands in `kuk/Inbox`.
 - **Passwords** are stored with Windows DPAPI (`npm run secret -- set
   <name>`), only readable by this Windows user; sources name them in
-  `passwordSecret`. Never in the config.
+  `passwordSecret`. Never in the config. (Replaced 2026-12-07 by the
+  system password store, see "Portable secrets".)
 - **Content hash** now also ignores Thunderbird's `X-Account-Key` and
   `X-UIDL`, so Thunderbird's copy of an xs4all message and a direct POP3
   download of it are the same message (verified with a real Thunderbird
@@ -676,6 +678,19 @@ message the archive doesn't have still join (union-find over
   `Email/query` `collapseThreads` and the `inThread` filter. Bulwark
   groups its list by `threadId` and opens a conversation view.
 
+**Portable secrets (2026-12-07).** Passwords moved from Windows DPAPI
+files to the operating system's password store via `@napi-rs/keyring`
+(Windows Credential Manager, macOS Keychain, Linux Secret Service; a
+prebuilt native binary, no install script): service `secretsService`
+('mail-archive'), account = the secret's name. It works the same on every
+OS; like DPAPI it stays per user and per machine, so a new computer means
+entering the passwords again (chosen over a passphrase-encrypted file,
+which would need the passphrase at every unattended start). The JMAP login
+can use `jmapPasswordSecret` too. `npm run secret -- migrate` moves the old
+`secrets/*.dpapi` files over (read back and compared, then renamed to
+`.dpapi.migrated`); until then they are still read as a fallback. Input
+for `set` is hidden (stars) on a terminal.
+
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
 3) Thunderbird trimming, tested on copies (original / trimmed / restored);
@@ -792,7 +807,8 @@ are needed); header/MIME/attachment parsing is left to `mailparser`.
 - `backend/fetch/`: Gmail over IMAP (`imapSource.js`, labels from
   `X-GM-LABELS`; `gmailLabelSync.js` follows Gmail's label changes on
   recent mail) and POP3 (`pop3Client.js`, `pop3Source.js`), per-source
-  state (`sourceState.js`), DPAPI secrets (`secrets.js`),
+  state (`sourceState.js`), secrets in the system password store
+  (`secrets.js`),
   `recipientLabels` (`arrivals.js`). Never deletes or changes anything on a
   server.
 - `backend/jmap/`: the JMAP server (RFC 8620/8621: Mailbox, Email, Thread,
@@ -828,7 +844,7 @@ mail-archive/
   archive/                  # gitignored: THE archive -- back this up
   locations/                # gitignored: per-Thunderbird-file message ids
   drafts/                   # gitignored: unsent drafts + uploads
-  secrets/                  # gitignored: DPAPI-encrypted passwords
+  secrets/                  # gitignored: old DPAPI files (*.dpapi.migrated)
   bulwark-lite/             # gitignored: Bulwark Lite release
   mail.duckdb               # gitignored: the index
   jmap-server.log           # gitignored: autostart server output

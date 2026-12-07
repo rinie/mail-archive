@@ -9,6 +9,11 @@ const archiveStore = require('../ingest/archiveStore');
 const { withArchiveLock } = require('../ingest/archiveLock');
 const draftStore = require('./draftStore');
 const { sendingSources } = require('./submission');
+const { jmapPassword } = require('../fetch/secrets');
+
+// The login password, read once at startup (jmapPasswordSecret from the
+// system password store, or a plain jmapPassword).
+let loginPassword = null;
 const {
   ACCOUNT_ID, MethodError, METHODS, resolveBlob,
 } = require('./jmapMethods');
@@ -98,7 +103,7 @@ function isAuthorized(req) {
   const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
   const colon = decoded.indexOf(':');
   return decoded.slice(0, colon) === config.jmapUser
-    && decoded.slice(colon + 1) === config.jmapPassword;
+    && loginPassword !== null && decoded.slice(colon + 1) === loginPassword;
 }
 
 function baseUrl(req) {
@@ -406,8 +411,10 @@ function startIngestLoop(store) {
 }
 
 async function main() {
-  if (!config.jmapUser || !config.jmapPassword) {
-    throw new Error('Set jmapUser and jmapPassword in the config before starting the JMAP server.');
+  loginPassword = jmapPassword() || null;
+  if (!config.jmapUser || !loginPassword) {
+    throw new Error('Set jmapUser and jmapPasswordSecret (or jmapPassword) in the config '
+      + 'before starting the JMAP server.');
   }
   console.log('Loading archive, labels and index metadata...');
   const store = await loadJmapStore();
