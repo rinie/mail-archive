@@ -445,7 +445,7 @@ generated `/config.json`, so no CORS. Bound to 127.0.0.1.
     archive needs an Archive mailbox (role `archive`) and `Email/set` on
     `mailboxIds` = label edits written to `labels.csv`. Currently refused.
   - **Threads**: one email per thread; needs `References`/`In-Reply-To`
-    indexed.
+    indexed. (Done 2026-12-07, see "Conversation threads" below.)
   - **Body structure** is simplified (mailparser flattens MIME): text, html
     and attachments, no nested parts or `Email/parse`.
   - Previews still show some HTML entities; sending mail is out of scope
@@ -649,6 +649,24 @@ read-only; its active contacts all moved to Gmail.
   migration, Gmail archive / trash / relabel / delete-forever / new mail,
   frozen old mail, Thunderbird arrival and move, and Bulwark's mailbox tree
   over JMAP.
+
+**Conversation threads (2026-12-07).** `backend/jmap/threading.js`, Gmail
+style: two messages share a thread when one refers to the other
+(In-Reply-To / References) and their subjects match once Re:/Fwd:/Antw:/
+AW:/[list] prefixes are stripped. A changed subject starts a new
+conversation; equal subjects without a link stay apart; replies to a
+message the archive doesn't have still join (union-find over
+(Message-ID, subject) nodes). At most 100 emails per thread, like Gmail.
+- Built at server start from the archived headers (no index change);
+  thread id = "T" + the oldest email's id, so single-email threads keep
+  their old ids. While the server runs an email's thread never changes
+  (threadId is immutable in JMAP): new mail joins the thread it replies to,
+  and a link between two existing threads merges them at the next start.
+  Drafts thread with what they reply to; a sent draft keeps its thread.
+- JMAP: `Thread/get` returns the visible emails oldest first,
+  `Thread/changes`, `totalThreads`/`unreadThreads` per mailbox,
+  `Email/query` `collapseThreads` and the `inThread` filter. Bulwark
+  groups its list by `threadId` and opens a conversation view.
 
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;

@@ -11,6 +11,7 @@ const { unwrapEnvelope } = require('../ingest/mboxParser');
 const { MethodError } = require('./jmapErrors');
 const { loadSourceFlags } = require('../fetch/arrivals');
 const draftStore = require('./draftStore');
+const { Threads, referencesOf } = require('./threading');
 
 // In-memory JMAP view of the archive, for the Bulwark spike (read-mostly).
 //
@@ -45,8 +46,9 @@ const draftStore = require('./draftStore');
 //   draft is sent, its exact bytes are archived, so it keeps its email id.
 //   it (allEmails holds every archived email; emails/emailList only the
 //   visible ones).
-// - Threads: one email per thread for now (References/In-Reply-To are not
-//   indexed yet).
+// - Threads: conversations Gmail style (threading.js): linked by
+//   In-Reply-To/References with the same subject once Re:/Fwd: are
+//   stripped. Built at start; new mail joins the thread it replies to.
 
 const KEYWORD_COLUMNS = ['content_hash', 'keyword', 'value'];
 const TB_DELETED_MAILBOX_ID = 'mbx-tb-deleted';
@@ -207,6 +209,8 @@ class JmapStore {
     this.changeLog = [];
     this.connection = null;
     this.catalogCount = 0;
+    this.threads = new Threads();
+    this.threadsBuilt = false;
   }
 
   get state() {
@@ -233,6 +237,8 @@ class JmapStore {
     this.addCatalogEntries(catalog, byMessageId);
     this.catalogCount = catalog.length;
     await Promise.all(draftStore.listDrafts().map((saved) => this.addDraft(saved)));
+    this.threads.build(this.allEmails.values());
+    this.threadsBuilt = true;
     this.rebuildVisible();
     this.recountMailboxes();
     return this;
@@ -265,9 +271,11 @@ class JmapStore {
       preview: (parsed.text || '').replace(/s+/g, ' ').trim().slice(0, 256),
       hasAttachment: attachments.length > 0,
       size: saved.size,
+      threadRefs: referencesOf(parsed.inReplyTo, [].concat(parsed.references || []).join(' ')),
     };
     this.parseCache.delete(email.id);
     this.allEmails.set(email.id, email);
+    if (this.threadsBuilt) this.threads.add(email);
     return email;
   }
 
@@ -276,6 +284,7 @@ class JmapStore {
   dropDraft(email, { deleteFiles = true } = {}) {
     if (deleteFiles) draftStore.removeDraft(email.hash);
     this.allEmails.delete(email.id);
+    this.threads.remove(email);
     this.parseCache.delete(email.id);
     this.rebuildVisible();
     return Object.keys(email.mailboxIds);
@@ -352,6 +361,10 @@ class JmapStore {
           preview: (meta.preview || '').replace(/\s+/g, ' ').trim().slice(0, 256),
           hasAttachment: Boolean(meta.has_attachments),
           size: entry.byteLength,
+          threadRefs: referencesOf(
+            rawHeader(headerText, 'In-Reply-To'),
+            rawHeader(headerText, 'References'),
+          ),
         };
         email.keywords = this.keywordsOf(email);
         this.groups.set(key, email);
@@ -365,6 +378,11 @@ class JmapStore {
       const email = this.allEmails.get(id);
       email.mailboxIds = this.mailboxIdsFor(email);
     });
+    if (this.threadsBuilt) {
+      created.map((id) => this.allEmails.get(id))
+        .sort((a, b) => a.sortTime - b.sortTime)
+        .forEach((email) => this.threads.add(email));
+    }
     return { created, joined: Array.from(joined) };
   }
 
@@ -548,7 +566,15 @@ class JmapStore {
     return Array.from(new Set([...visible, ...Object.keys(email.mailboxIds)]));
   }
 
+  // Email counts, and thread counts: the threads with an email in the
+  // mailbox, unread when one of those emails is unread.
   recountMailboxes() {
+    const threads = new Map();
+    const unreadThreads = new Map();
+    const addTo = (map, mailboxId, threadId) => {
+      if (!map.has(mailboxId)) map.set(mailboxId, new Set());
+      map.get(mailboxId).add(threadId);
+    };
     this.mailboxes.forEach((mailbox) => {
       Object.assign(mailbox, {
         totalEmails: 0, unreadEmails: 0, totalThreads: 0, unreadThreads: 0,
@@ -556,17 +582,33 @@ class JmapStore {
     });
     this.emailList.forEach((email) => {
       const unread = !email.keywords.$seen;
+      const threadId = email.threadId || `T${email.id.slice(1)}`;
       Object.keys(email.mailboxIds).forEach((mailboxId) => {
         const mailbox = this.mailboxes.get(mailboxId);
         if (!mailbox) return;
         mailbox.totalEmails += 1;
-        mailbox.totalThreads += 1;
+        addTo(threads, mailboxId, threadId);
         if (unread) {
           mailbox.unreadEmails += 1;
-          mailbox.unreadThreads += 1;
+          addTo(unreadThreads, mailboxId, threadId);
         }
       });
     });
+    threads.forEach((set, mailboxId) => {
+      this.mailboxes.get(mailboxId).totalThreads = set.size;
+    });
+    unreadThreads.forEach((set, mailboxId) => {
+      this.mailboxes.get(mailboxId).unreadThreads = set.size;
+    });
+  }
+
+  // Visible emails of a thread, oldest first (RFC 8621 Thread/get order).
+  threadEmailIds(threadId) {
+    return this.threads.emailIdsOf(threadId)
+      .map((id) => this.emails.get(id))
+      .filter(Boolean)
+      .sort((a, b) => (a.sortTime - b.sortTime) || (a.id < b.id ? -1 : 1))
+      .map((email) => email.id);
   }
 
   // Applies keyword changes from Email/set; persists them to keywords.csv.
