@@ -17,8 +17,8 @@ Bulwark over a small local
   Archive are fed from the accounts' own (`mainMailboxes`). Deleting in a
   client only hides mail; it stays in the archive.
 - **Gmail stays the main client.** The archive only reads Gmail, but
-  follows its label changes (archive, trash, labels, deleted forever) on
-  mail up to 60 days old. KuK is read and sent from Bulwark.
+  follows its label changes (archive, trash, labels, deleted forever) and
+  read/starred state on mail up to 60 days old. KuK is read and sent from Bulwark.
 - **The index is disposable.** `mail.duckdb` can be rebuilt from the archive
   at any time.
 

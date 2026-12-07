@@ -149,7 +149,9 @@ async function fetchImapSource(source, ctx, { budget = Infinity } = {}) {
     // mail (gmailLabelSync.js), once everything has been fetched.
     if (state.backfillDone && caughtUp) {
       labelSync = await syncGmailLabels(client, source, ctx, {
-        mailboxes, labelsFor: (mailbox, msg) => messageLabels(source, mailbox, msg),
+        mailboxes,
+        labelsFor: (mailbox, msg) => messageLabels(source, mailbox, msg),
+        keywordsFor: (msg) => messageKeywords(source, msg),
       });
     }
   } finally {

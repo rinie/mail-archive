@@ -58,7 +58,8 @@ module.exports = {
     //   id: 'gmail', type: 'imap', gmail: true, host: 'imap.gmail.com', port: 993,
     //   user: 'you@gmail.com', passwordSecret: 'gmail', labelPrefix: 'gmail',
     //   // Gmail stays your main client: follow its label changes (archive,
-    //   // trash, labels, deleted forever) on mail up to this many days old.
+    //   // trash, labels, deleted forever) and read/starred state on mail up
+    //   // to this many days old.
     //   labelSyncDays: 60,
     // },
     // {

@@ -20,8 +20,11 @@ const { fetchPop3Source } = require('./pop3Source');
 
 const DEFAULT_BUDGET = 2000;
 
+// applyKeywords: given by the JMAP server, which owns the client's keyword
+// state, so Gmail's read/starred changes reach it (gmailLabelSync.js).
 async function runFetchers({
   only = null, budget = config.fetchBudgetPerRun ?? DEFAULT_BUDGET, quiet = false,
+  applyKeywords = null,
 } = {}) {
   const sources = (config.sources || [])
     .filter((source) => source.enabled !== false && (!only || source.id === only));
@@ -45,6 +48,7 @@ async function runFetchers({
       source,
       state,
       backfillDone: state.backfillDone,
+      applyKeywords,
     };
     const started = Date.now();
     try {
@@ -61,10 +65,11 @@ async function runFetchers({
       totals.fetched += result.fetched;
       totals.archived += result.archived;
       totals.sources.push({ id: source.id, ...result });
-      if (result.labelSync && result.labelSync.changes > 0) {
-        const { changes, gone } = result.labelSync;
-        console.log(`[fetch ${source.id}] followed Gmail: ${changes} label change(s)`
-          + `${gone > 0 ? `, ${gone} message(s) gone from Gmail` : ''}`);
+      const sync = result.labelSync;
+      if (sync && (sync.changes > 0 || sync.flagChanges > 0)) {
+        console.log(`[fetch ${source.id}] followed Gmail: ${sync.changes} label change(s)`
+          + `, ${sync.flagChanges} read/starred change(s)`
+          + `${sync.gone > 0 ? `, ${sync.gone} message(s) gone from Gmail` : ''}`);
       }
       if (!quiet || result.fetched > 0) {
         console.log(

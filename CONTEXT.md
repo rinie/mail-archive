@@ -638,8 +638,16 @@ read-only; its active contacts all moved to Gmail.
   INTERNALDATE) and makes the message's `gmail/...` labels match, twins
   following. Gone from Gmail inside the window (deleted forever, or marked
   as spam) -> only `gmail/Deleted`. Older mail is frozen. 60 days covers
-  Gmail's 30-day Trash purge. Read/starred state is not synced, and
-  nothing is ever written to Gmail.
+  Gmail's 30-day Trash purge. Nothing is ever written to Gmail.
+- **Read/starred sync** (2026-12-07): in the same window, `$seen` (Seen)
+  and `$flagged` (Flagged or the Starred label) follow Gmail. A keyword
+  changes only when Gmail's state differs from what the previous run saw
+  there (`label_sync.json` keeps it; the first time, the state at fetch
+  from `source_flags.csv`), so marking something in Bulwark sticks until
+  it changes in Gmail again. Applied inside the JMAP server
+  (`applySourceKeywords`), which owns `keywords.csv`, as client
+  overrides; a CLI `npm run fetch` leaves keywords for the server's next
+  run.
 - Switch-over: `migrateMainMailboxes.js` (dry run by default) moves every
   label Thunderbird put on a message under `thunderbird/` (22,848 on the
   live archive) and adds the Gmail twins (27,134); a client-set Archive or
