@@ -5,3 +5,4 @@
 # unmodified files are "changed" after any checkout/branch switch (blocking
 # `git checkout`, `gh pr merge`, etc. with phantom conflicts).
 * text=auto eol=lf
+*.cmd text eol=crlf
