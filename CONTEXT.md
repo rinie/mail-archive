@@ -325,9 +325,9 @@ it only loses on compression, which doesn't affect the goals.
   it unpacks to one file per message, not an mbox. No zstd dictionaries:
   the dictionary would become a file the archive can't be read without.
 - **Not adopted (yet):** Quack -- correction 2026-12-07: it is part of
-  DuckDB 2.0, not a beta extension; this project is still on
-  `@duckdb/node-api` 1.5.5 and one Node process owns `mail.duckdb`, so
-  revisit it when moving to DuckDB 2.0. Also not adopted: DuckLake inlining (built
+  DuckDB 2.0, not a beta extension. The project moved to DuckDB 2.0
+  (`@duckdb/node-api` 2.0.1-r.1) on 2026-12-07, but one Node process owns
+  `mail.duckdb`, so there is no second client to serve yet. Also not adopted: DuckLake inlining (built
   for frequent small edits, which closed years of POP3 mail never get);
   Stalwart (it would own the mail in its own format). Google's one-query
   mbox export (`COPY ... FORMAT CSV`) is lossy: it doesn't escape `>From `,
@@ -797,8 +797,10 @@ are needed); header/MIME/attachment parsing is left to `mailparser`.
 
 ## Backend
 
-- Node.js, `@duckdb/node-api` (the Neo client), one DuckDB instance per
-  process (`duckdbClient.js`).
+- Node.js, `@duckdb/node-api` 2.0.1-r.1 (the Neo client, DuckDB 2.0; pinned
+  exactly), one DuckDB instance per process. An index written by DuckDB 1.5
+  opens as-is; it is rebuildable from the archive anyway (`npm run
+  index:rebuild`) (`duckdbClient.js`).
 - `backend/ingest/`: the archive (`archiveStore.js`, `labelStore.js`,
   `archiveLock.js`), Thunderbird ingest (`runIngest.js`, `mboxParser.js`,
   `ingestState.js`, `locationIndex.js`, `discoverMboxFiles.js`), first
