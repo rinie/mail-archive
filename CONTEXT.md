@@ -798,9 +798,9 @@ are needed); header/MIME/attachment parsing is left to `mailparser`.
 ## Backend
 
 - Node.js, `@duckdb/node-api` 2.0.1-r.1 (the Neo client, DuckDB 2.0; pinned
-  exactly), one DuckDB instance per process. An index written by DuckDB 1.5
+  exactly), one DuckDB instance per process (`duckdbClient.js`). An index written by DuckDB 1.5
   opens as-is; it is rebuildable from the archive anyway (`npm run
-  index:rebuild`) (`duckdbClient.js`).
+  index:rebuild`).
 - `backend/ingest/`: the archive (`archiveStore.js`, `labelStore.js`,
   `archiveLock.js`), Thunderbird ingest (`runIngest.js`, `mboxParser.js`,
   `ingestState.js`, `locationIndex.js`, `discoverMboxFiles.js`), first
