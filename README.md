@@ -13,15 +13,18 @@ Bulwark over a small local
   (60 days) in `archive/<source>/recent.mbox`; once a month what is past it
   moves on to the current year's file. Year files are only ever appended
   to, and closed years never change again, so incremental backups skip them.
-- **Deleted in Gmail during the recent period = deleted from the archive.**
-  Mail that disappears from Gmail (Trash emptied, deleted forever) while it
-  is still in `recent.mbox` is cut out of it and out of the index for good,
-  unless another account has the very same bytes. Older mail is kept.
+- **Recent mail can be deleted; archived mail can't.** Mail deleted for
+  good while it is still in a `recent.mbox` is cut out of it and out of the
+  index: deleted forever (or Trash emptied) in Bulwark, gone from Gmail, or
+  deleted in Thunderbird (Trash emptied, folder compacted). For Gmail and
+  Thunderbird only their own copy goes, and nothing when another account
+  has the very same bytes. Mail in a year file is immutable: a delete there
+  only adds a status in the label CSV (hidden, `gmail/Deleted`, "Deleted
+  in Thunderbird").
 - **Labels, not folders.** Thunderbird folders, Gmail labels and POP3
   accounts all become labels (`thunderbird/…`, `gmail/…`, `kuk/…`),
   kept as an append-only event log. Bulwark's Inbox, Sent, Trash and
-  Archive are fed from the accounts' own (`mainMailboxes`). Deleting in
-  Bulwark only hides mail; it stays in the archive.
+  Archive are fed from the accounts' own (`mainMailboxes`).
 - **Gmail stays the main client.** The archive only reads Gmail, but
   follows its label changes (archive, trash, labels, deleted forever) and
   read/starred state on mail up to 60 days old. KuK is read and sent from Bulwark.
@@ -116,7 +119,7 @@ Without autostart: `npm run jmap`.
 | `npm run autostart -- …` | install / stop / restart / status / remove the logon task |
 | `npm run ingest` | archive and index new Thunderbird mail once (server stopped) |
 | `npm run fetch` | fetch the configured sources once (server stopped) |
-| `npm run archive:init` | first import of a whole Thunderbird profile |
+| `npm run hidden -- list` | archived mail hidden by emptying Trash; `unhide <id>` brings it back (recent mail is deleted for good instead) |
 | `npm run archive:verify` | check every archived message against the catalog |
 | `npm run index:rebuild` | build a new index from the archive; `-- --replace` swaps it in (server stopped) |
 | `npm run hidden -- list` | mail hidden by emptying Trash; `unhide <id>` brings it back |

@@ -712,7 +712,20 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
   when the very same bytes also came from another source (label events
   from that source), nothing is removed (`recent.json` `keptDeleted`).
   Mail in Gmail's Trash stays in Bulwark's Trash until Gmail purges it.
-  Other sources don't purge (yet): no deletion signal is followed there.
+- Thunderbird and Bulwark (2026-12-07, the user: "recent mail is hot, with
+  real deletes; archived mail just gets a delete status in the CSV but is
+  immutable" -- the 80/20 rule for hot mail). Thunderbird: the user
+  downloads xs4all with it and deletes what isn't worth keeping right
+  away, so a message gone from every Thunderbird folder (Trash emptied, the
+  folder compacted: TB_DELETED_LABEL) is purged from
+  `thunderbird/recent.mbox`, same rules as Gmail. `recordDisappearances`
+  now puts that label on Thunderbird's own copy (it used to take the first
+  copy with the Message-ID, which could be Gmail's). Bulwark: Email/set
+  destroy (Empty Trash, delete forever) still adds HIDDEN_LABEL at once;
+  the next fetch run then purges every copy in any `recent.mbox`, whatever
+  the source, and copies in year files stay hidden (`npm run hidden --
+  unhide` works for those only). The POP3 accounts follow no deletion
+  signal of their own: KuK is deleted in Bulwark, xs4all in Thunderbird.
 - Monthly move: on the first fetch run of a month, mail that arrived before
   the recent period (envelope date: Thunderbird's delivery time, Gmail's
   INTERNALDATE, the POP3 fetch time; `recentDays`, for Gmail
@@ -742,10 +755,12 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
   `catalog.csv` are kept as `*.pre-recent-<time>` (they hold the deleted
   mail: delete them once verify is clean).
 - Tested end to end on a scratch archive with a Gmail-like test server
-  (`recent_mbox_test.js`, 50 checks): switch-over, new mail, Gmail delete
+  (`recent_mbox_test.js`, 56 checks): switch-over, new mail, Gmail delete
   forever, Trash then purge, live monthly move for Gmail and Thunderbird
   with bodies still readable under the running server, index cleanup,
-  interrupted rewrite and move. The earlier suites and the send test pass.
+  interrupted rewrite and move, delete forever in Bulwark (recent: deleted;
+  year file: hidden), Thunderbird deletes (recent: deleted; 2004 file:
+  labelled). The earlier suites and the send test pass.
 
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;

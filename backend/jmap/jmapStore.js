@@ -39,13 +39,14 @@ const { Threads, referencesOf } = require('./threading');
 //   archived is the primary (its bytes are what the client reads); the
 //   Email shows the labels of all copies, and label changes apply to all.
 // - Emptying Trash / permanent delete (Email/set destroy) adds the
-//   HIDDEN_LABEL: to the client the email is destroyed, the archive keeps
+//   HIDDEN_LABEL: to the client the email is destroyed. A copy in a
+//   recent.mbox is then deleted for good (recentMail.js); a copy in a year
+//   file is kept, hidden (allEmails holds every archived email;
+//   emails/emailList only the visible ones).
 // - Drafts (Email/set create with $draft) are not archived: they live in
 //   drafts/ (draftStore.js) as Emails with `draft: true`, their own
 //   keywords and mailboxIds, and are really deleted when discarded. When a
 //   draft is sent, its exact bytes are archived, so it keeps its email id.
-//   it (allEmails holds every archived email; emails/emailList only the
-//   visible ones).
 // - Threads: conversations Gmail style (threading.js): linked by
 //   In-Reply-To/References with the same subject once Re:/Fwd: are
 //   stripped. Built at start; new mail joins the thread it replies to.
@@ -548,8 +549,10 @@ class JmapStore {
     });
   }
 
-  // Email/set destroy: hide instead of deleting -- the archive never
-  // forgets. Returns the mailboxes the email was in.
+  // Email/set destroy (Empty Trash, delete forever): hidden at once. A copy
+  // still in a recent.mbox is then deleted for good by the next fetch run
+  // (recentMail.js); a copy in a year file stays, only hidden -- the year
+  // files never change. Returns the mailboxes the email was in.
   hideEmail(email) {
     if (email.draft) return this.dropDraft(email);
     const mailboxIds = Object.keys(email.mailboxIds);
