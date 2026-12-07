@@ -11,14 +11,19 @@ const { sourceDir } = require('./sourceState');
 // its recent period (the source's recentDays, for Gmail its labelSyncDays;
 // default 60). After each fetch run:
 //
-// - purge (sources that follow deletions; Gmail so far): a message in
-//   recent.mbox that is gone from Gmail (it carries <prefix>/Deleted: Trash
-//   emptied, deleted forever) is cut out of recent.mbox and its
-//   search-index rows are deleted -- the archive loses it on purpose.
-//   Gmail's copy only: when Thunderbird or another account has its own
-//   copy (other bytes), that copy stays, with its own labels. When the very
-//   same bytes also came from another source (it labelled them), nothing
-//   is removed. archive/purged.csv logs the content hash.
+// - purge: a message in recent.mbox is cut out of it and its search-index
+//   rows are deleted -- the archive loses it on purpose -- when
+//   * it was deleted for good in Bulwark (Empty Trash / delete forever,
+//     which adds HIDDEN_LABEL): every copy in a recent.mbox goes; copies in
+//     year files are only hidden, as before;
+//   * it is gone from Gmail (<prefix>/Deleted: Trash emptied, deleted
+//     forever), for Gmail's copy;
+//   * it is gone from Thunderbird (TB_DELETED_LABEL: deleted, Trash emptied
+//     and the folder compacted), for Thunderbird's copy.
+//   For the last two: the source's own copy only -- a copy another source
+//   has with other bytes stays, with its own labels -- and nothing is
+//   removed when the very same bytes also came from another source (it
+//   labelled them). archive/purged.csv logs the content hash.
 // - move: on the first run in a new month, mail that arrived before the
 //   recent period (mbox envelope date: delivery time, Gmail's INTERNALDATE,
 //   POP3 fetch time) is appended to the current year's file and cut out of
@@ -42,8 +47,16 @@ function recentMailSources() {
   return [thunderbirdSource(), ...(config.sources || []).filter((s) => s.enabled !== false)];
 }
 
+// The label a source puts on mail deleted there, or null if the archive
+// doesn't follow that source's deletions.
+function deletionLabel(source) {
+  if (source.id === THUNDERBIRD) return labelStore.TB_DELETED_LABEL;
+  if (!source.gmail || !((source.labelSyncDays ?? 0) > 0)) return null;
+  return `${source.labelPrefix ?? source.id}/Deleted`;
+}
+
 function followsDeletions(source) {
-  return Boolean(source.gmail) && (source.labelSyncDays ?? 0) > 0;
+  return deletionLabel(source) !== null;
 }
 
 function recentDays(source) {
@@ -131,13 +144,16 @@ async function maintainRecent(ctx, { now = new Date() } = {}) {
   if (!state.lastMove) state.lastMove = month; // first run: the first move is next month
 
   const known = new Set(state.keptDeleted || []);
+  // Deleted for good in Bulwark: always.
+  const purge = new Set(entries.filter((e) => labels.has(e.contentHash, labelStore.HIDDEN_LABEL))
+    .map((e) => e.contentHash));
   let candidates = [];
-  if (followsDeletions(source)) {
-    const deletedLabel = `${source.labelPrefix ?? source.id}/Deleted`;
+  const deletedLabel = deletionLabel(source);
+  if (deletedLabel) {
     candidates = entries.filter((entry) => labels.has(entry.contentHash, deletedLabel)
       && !known.has(entry.contentHash));
   }
-  const purge = new Set(purgeable(candidates, source.id).map((e) => e.contentHash));
+  purgeable(candidates, source.id).forEach((e) => purge.add(e.contentHash));
 
   const move = new Set(state.lastMove === month ? [] : entries
     .filter((entry) => !purge.has(entry.contentHash) && !isRecent(entry, source, now))
@@ -169,6 +185,7 @@ module.exports = {
   thunderbirdSource,
   recentMailSources,
   followsDeletions,
+  deletionLabel,
   recentDays,
   yearFileFor,
   isRecent,

@@ -248,8 +248,11 @@ async function ingestOneFile(connection, mboxPath, ctx = {}) {
 // run, once every folder has been rescanned: still present in some other
 // folder's shard -> `moved` (and the old folder's label goes); present
 // nowhere -> `deleted` (folder labels kept, so the archive still knows
-// where it lived, plus TB_DELETED_LABEL). Either way the archive keeps the
-// message.
+// where it lived, plus TB_DELETED_LABEL). The labels go on Thunderbird's
+// own copy when the archive has one (another source's copy of the same
+// Message-ID otherwise). A deleted message still in
+// thunderbird/recent.mbox is then deleted from the archive too
+// (backend/fetch/recentMail.js); in a year file it stays.
 function recordDisappearances(ctx, mboxFiles, { now = new Date() } = {}) {
   if (ctx.disappeared.length === 0) return [];
 
@@ -258,8 +261,14 @@ function recordDisappearances(ctx, mboxFiles, { now = new Date() } = {}) {
     ids: new Set(readLocations(mboxPath).keys()),
   }));
 
+  const wanted = new Set(ctx.disappeared.map((item) => item.messageId));
+  const thunderbirdCopy = new Map();
+  ctx.archive.entries.forEach((entry) => {
+    if (entry.source === 'thunderbird' && wanted.has(entry.messageId)
+      && !thunderbirdCopy.has(entry.messageId)) thunderbirdCopy.set(entry.messageId, entry);
+  });
   const rows = ctx.disappeared.map(({ folder, messageId }) => {
-    const entry = ctx.archive.byMessageId.get(messageId);
+    const entry = thunderbirdCopy.get(messageId) || ctx.archive.byMessageId.get(messageId);
     const hash = entry ? entry.contentHash : '';
     const stillIn = shards
       .filter((shard) => shard.folder !== folder && shard.ids.has(messageId))

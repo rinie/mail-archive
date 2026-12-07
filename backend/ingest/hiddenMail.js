@@ -6,7 +6,9 @@ const { readCsv } = require('./csvUtil');
 const { unwrapEnvelope } = require('./mboxParser');
 
 // Mail hidden by emptying Trash (or permanently deleting) in a client: it is
-// gone from every client view but still in the archive. List it, or bring a
+// gone from every client view but still in its year file. (Mail still in a
+// recent.mbox is deleted for good by the next fetch run instead, so it can
+// be brought back only until then.) List it, or bring a
 // message back by removing its HIDDEN_LABEL (a running JMAP server picks the
 // change up on its next request).
 //
