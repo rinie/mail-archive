@@ -212,7 +212,7 @@ async function submitOne(store, sub, ctx) {
     id: `S${crypto.randomBytes(8).toString('hex')}`,
     identityId: source.id,
     emailId,
-    threadId: `T${emailId.slice(1)}`,
+    threadId: (store.allEmails.get(emailId) || email).threadId || `T${emailId.slice(1)}`,
     envelope: {
       mailFrom: { email: envelope.mailFrom.email },
       rcptTo: rcptTo.map((e) => ({ email: e })),

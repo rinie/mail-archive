@@ -125,6 +125,7 @@ async function emailMatches(store, email, filter, searchSets) {
     return !results.some(Boolean);
   }
   if (filter.inMailbox && !email.mailboxIds[filter.inMailbox]) return false;
+  if (filter.inThread && email.threadId !== filter.inThread) return false;
   if (filter.inMailboxOtherThan
     && Object.keys(email.mailboxIds).every((id) => filter.inMailboxOtherThan.includes(id))) {
     return false;
@@ -186,12 +187,20 @@ async function emailQuery(store, args) {
       return 0;
     });
   }
-  const ids = matched.map((email) => email.id);
+  // collapseThreads: only the first matching email of each thread.
+  const threadsSeen = new Set();
+  const ids = matched.filter((email) => {
+    if (!args.collapseThreads) return true;
+    if (threadsSeen.has(email.threadId)) return false;
+    threadsSeen.add(email.threadId);
+    return true;
+  }).map((email) => email.id);
   const result = page(ids, args);
   return {
     accountId: ACCOUNT_ID,
     queryState: store.state,
     canCalculateChanges: false,
+    collapseThreads: Boolean(args.collapseThreads),
     position: result.position,
     ids: result.ids,
     ...(args.calculateTotal ? { total: ids.length } : {}),
@@ -348,7 +357,7 @@ function bodyValue(value, maxBytes) {
 const LIST_GETTERS = {
   id: (email) => email.id,
   blobId: (email) => `B${email.hash}`,
-  threadId: (email) => `T${email.id.slice(1)}`,
+  threadId: (email) => email.threadId || `T${email.id.slice(1)}`,
   mailboxIds: (email) => email.mailboxIds,
   keywords: (email) => email.keywords,
   size: (email) => email.size,
@@ -555,7 +564,10 @@ async function emailSet(store, args, ctx = { createdIds: {} }) {
       if (isNew) createdIds.push(email.id);
       Object.keys(email.mailboxIds).forEach((id) => touchedOnCreate.add(id));
       created[key] = {
-        id: email.id, blobId: `B${email.hash}`, threadId: `T${email.id.slice(1)}`, size: email.size,
+        id: email.id,
+        blobId: `B${email.hash}`,
+        threadId: email.threadId || `T${email.id.slice(1)}`,
+        size: email.size,
       };
     } catch (err) {
       notCreated[key] = {
@@ -637,8 +649,8 @@ function threadGet(store, args) {
   const list = [];
   const notFound = [];
   (args.ids || []).forEach((threadId) => {
-    const emailId = `e${String(threadId).slice(1)}`;
-    if (store.emails.has(emailId)) list.push({ id: threadId, emailIds: [emailId] });
+    const emailIds = store.threadEmailIds(String(threadId));
+    if (emailIds.length > 0) list.push({ id: threadId, emailIds });
     else notFound.push(threadId);
   });
   return {
@@ -682,15 +694,24 @@ function emailChanges(store, args) {
   return changes(store, args, (since) => splitByVisibility(store, since));
 }
 
+// Threads of the changed emails: destroyed when no visible email is left,
+// created when every visible email in it is new since that state, else
+// updated.
 function threadChanges(store, args) {
-  const toThread = (ids) => ids.map((id) => `T${id.slice(1)}`);
   return changes(store, args, (since) => {
-    const split = splitByVisibility(store, since);
-    return {
-      created: toThread(split.created),
-      updated: toThread(split.updated),
-      destroyed: toThread(split.destroyed),
-    };
+    const createdEmails = new Set(since.createdIds);
+    const result = { created: [], updated: [], destroyed: [] };
+    const seen = new Set();
+    since.emailIds.forEach((emailId) => {
+      const threadId = store.threads.threadOf.get(emailId) || `T${emailId.slice(1)}`;
+      if (seen.has(threadId)) return;
+      seen.add(threadId);
+      const visible = store.threadEmailIds(threadId);
+      if (visible.length === 0) result.destroyed.push(threadId);
+      else if (visible.every((id) => createdEmails.has(id))) result.created.push(threadId);
+      else result.updated.push(threadId);
+    });
+    return result;
   });
 }
 
