@@ -14,7 +14,9 @@ const { toMboxEntry } = require('./mboxWrap');
 // Placement: during a source's first full download (backfill) each message
 // goes into the year of its Date header, in the source's own directory
 // (archive/gmail/2009.mbox); after that, everything goes into the current
-// year's file, so closed years are never reopened.
+// year's file, so closed years are never reopened -- by way of
+// <source>/recent.mbox, where new mail spends its recent period first
+// (recentMail.js).
 //
 // Server-side read/flag state at fetch time is recorded in
 // archive/source_flags.csv, from which the JMAP view takes each message's
@@ -56,14 +58,12 @@ function recipientLabels(raw) {
 }
 
 function placementFile(source, year, backfillDone, now) {
-  const current = now.getFullYear();
+  if (backfillDone) return archiveStore.recentFileName(source.id);
   let useYear;
-  if (backfillDone) {
-    useYear = current; // ongoing: always the current year's file
-  } else if (year === null || year === undefined) {
+  if (year === null || year === undefined) {
     useYear = null; // backfill, no usable Date: <source>/undated.mbox
   } else {
-    useYear = Math.min(year, current); // backfill: by date (future-dated -> this year)
+    useYear = Math.min(year, now.getFullYear()); // backfill: by date (future-dated -> this year)
   }
   return `${source.id}/${archiveStore.archiveFileName(useYear)}`;
 }

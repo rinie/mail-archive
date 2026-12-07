@@ -15,7 +15,8 @@ const { loadSourceFlags } = require('./arrivals');
 // config.mainMailboxes their top-level twins (Inbox, Sent, Trash, Archive)
 // move with them. A message that disappears from Gmail inside the window
 // (deleted forever, or marked as spam when spam isn't fetched) keeps
-// nothing but <prefix>/Deleted -- the archive itself keeps it, as always.
+// nothing but <prefix>/Deleted; while it is still in recent.mbox,
+// recentMail.js then deletes it from the archive too.
 //
 // Read and starred state ($seen, $flagged) follow Gmail the same way, but
 // only inside the JMAP server (ctx.applyKeywords), which owns the client's

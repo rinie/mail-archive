@@ -9,7 +9,7 @@ const labelStore = require('./labelStore');
 // Read-only check of the archive. Never modifies anything (unlike
 // openArchive, it doesn't truncate an uncommitted tail -- it reports it).
 //
-//   1. every archive file is exactly its catalog rows, back to back, with
+//   1. every archive file (year files, recent.mbox) is exactly its catalog rows, back to back, with
 //      no gaps, overlaps or trailing uncommitted bytes;
 //   2. every catalog row's bytes start a message and hash to its hash;
 //   3. every message currently in any Thunderbird folder is in the archive;
@@ -29,9 +29,12 @@ function checkArchiveFiles(entries, problems) {
   });
 
   const onDisk = archiveStore.listArchiveFiles();
-  onDisk.filter((name) => !byFile.has(name)).forEach((name) => {
-    problems.push(`${name} has no catalog rows`);
-  });
+  onDisk.filter((name) => !byFile.has(name))
+    // An emptied recent.mbox (everything moved on or deleted) is fine.
+    .filter((name) => fs.statSync(archiveStore.archiveFilePath(name)).size > 0)
+    .forEach((name) => {
+      problems.push(`${name} has no catalog rows`);
+    });
 
   let checked = 0;
   byFile.forEach((fileEntries, name) => {
@@ -118,6 +121,11 @@ async function main() {
   }
   const problems = [];
   const entries = archiveStore.loadCatalogEntries();
+  const shadowed = archiveStore.loadCatalogEntries({ withShadowed: true }).length - entries.length;
+  if (shadowed > 0) {
+    problems.push(`${shadowed} message(s) both in a year file and in a recent.mbox `
+      + '(an interrupted move; the next ingest or fetch finishes it)');
+  }
 
   const byHash = new Map();
   const byMessageId = new Map();

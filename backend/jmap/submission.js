@@ -123,14 +123,13 @@ async function archiveSent(store, email, source) {
       }
     }
     const archive = archiveStore.openArchive();
-    const year = new Date().getFullYear();
     const appended = archiveStore.appendArrivals(archive, [{
       raw,
       contentHash: message.contentHash,
       messageId: message.messageId,
       folder,
       source: source.id,
-      archiveFile: `${source.id}/${archiveStore.archiveFileName(year)}`,
+      archiveFile: archiveStore.recentFileName(source.id),
     }]);
     if (appended.length > 0) {
       appendCsvRows(sourceFlagsPath(), SOURCE_FLAG_COLUMNS, [

@@ -1,21 +1,27 @@
 # mail-archive
 
-A personal mail archive that never forgets. 26 years of Thunderbird mail plus
+A personal mail archive. 26 years of Thunderbird mail plus
 Gmail and two POP3 accounts are collected into one archive of plain
 per-year `mbox` files, indexed in [DuckDB](https://duckdb.org/), and read
 (and, for one account, sent) in the browser with
 Bulwark over a small local
 [JMAP](https://jmap.io/) server.
 
-- **The archive is the source of truth.** Every message ever seen is stored
-  once, byte for byte, in `archive/<year>.mbox` (per source:
-  `archive/<source>/<year>.mbox`). Closed years are written once and never
-  change again, so incremental backups skip them.
+- **The archive is the source of truth.** Every message is stored once,
+  byte for byte, in `archive/<year>.mbox` (per source:
+  `archive/<source>/<year>.mbox`). New mail first spends its recent period
+  (60 days) in `archive/<source>/recent.mbox`; once a month what is past it
+  moves on to the current year's file. Year files are only ever appended
+  to, and closed years never change again, so incremental backups skip them.
+- **Deleted in Gmail during the recent period = deleted from the archive.**
+  Mail that disappears from Gmail (Trash emptied, deleted forever) while it
+  is still in `recent.mbox` is cut out of it and out of the index for good,
+  unless another account has the very same bytes. Older mail is kept.
 - **Labels, not folders.** Thunderbird folders, Gmail labels and POP3
   accounts all become labels (`thunderbird/…`, `gmail/…`, `kuk/…`),
   kept as an append-only event log. Bulwark's Inbox, Sent, Trash and
-  Archive are fed from the accounts' own (`mainMailboxes`). Deleting in a
-  client only hides mail; it stays in the archive.
+  Archive are fed from the accounts' own (`mainMailboxes`). Deleting in
+  Bulwark only hides mail; it stays in the archive.
 - **Gmail stays the main client.** The archive only reads Gmail, but
   follows its label changes (archive, trash, labels, deleted forever) and
   read/starred state on mail up to 60 days old. KuK is read and sent from Bulwark.
@@ -119,7 +125,11 @@ Without autostart: `npm run jmap`.
 
 ## Backups
 
-Back up `archive\` and `backend\config.js`. Passwords are in the system
+Back up `archive\` and `backend\config.js`, with the JMAP server stopped
+(`npm run autostart -- stop`, afterwards `restart`): a year file and
+`catalog.csv` copied between a fetch's two writes don't match. Each
+`recent.mbox` changes all the time and is copied on every run; mail deleted
+in Gmail leaves a mirrored backup at its next run too. Passwords are in the system
 password store, not in a file: on a new computer you enter them again with
 `npm run secret -- set <name>` (a Gmail app password can simply be
 regenerated). Everything else is regenerated:

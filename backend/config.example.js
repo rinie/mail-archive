@@ -56,6 +56,10 @@ module.exports = {
   // labelPrefix: where the account's folders/labels go ('' = top level).
   // A Gmail backfill can take several runs (Gmail limits daily downloads);
   // fetchBudgetPerRun caps messages per source per run.
+  // New mail of every source spends this many days in
+  // archive/<source>/recent.mbox before moving on (monthly) to the year
+  // file; per source: recentDays (Gmail: its labelSyncDays).
+  recentDays: 60,
   sources: [
     // {
     //   id: 'gmail', type: 'imap', gmail: true, host: 'imap.gmail.com', port: 993,
@@ -64,6 +68,8 @@ module.exports = {
     //   // trash, labels, deleted forever) and read/starred state on mail up
     //   // to this many days old.
     //   labelSyncDays: 60,
+    //   // That is also its recent period: mail gone from Gmail within it is
+    //   // deleted from the archive too (archive/gmail/recent.mbox).
     // },
     // {
     //   id: 'xs4all', type: 'pop3', host: 'pop.xs4all.nl', port: 995,

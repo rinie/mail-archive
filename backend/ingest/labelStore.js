@@ -173,6 +173,21 @@ function loadLabels(source = 'thunderbird') {
   return labels;
 }
 
+// For the given hashes: the sources whose labels they ever got (the
+// starting snapshot labels.csv counts as 'thunderbird'). Map hash -> Set.
+function labelSourcesOf(hashes) {
+  const wanted = new Set(hashes);
+  const result = new Map();
+  const note = (hash, source) => {
+    if (!wanted.has(hash)) return;
+    if (!result.has(hash)) result.set(hash, new Set());
+    result.get(hash).add(source);
+  };
+  readCsv(labelsPath()).forEach((row) => note(row.content_hash, 'thunderbird'));
+  readCsv(labelEventsPath()).forEach((row) => note(row.content_hash, row.source));
+  return result;
+}
+
 // Size+mtime of label_events.csv, so a long-running reader (the JMAP
 // server) can notice changes appended by ingest and reload.
 function labelEventsStamp() {
@@ -195,6 +210,7 @@ module.exports = {
   folderLabel,
   mainMailboxes,
   loadLabels,
+  labelSourcesOf,
   labelEventsStamp,
   appendTbChanges,
 };

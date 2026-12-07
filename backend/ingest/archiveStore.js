@@ -2,7 +2,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const config = require('../configLoader');
 const { splitMboxMessages, contentHash } = require('./mboxParser');
-const { readCsv, writeCsvAtomic, appendCsvRows } = require('./csvUtil');
+const {
+  readCsv, writeCsvTmp, writeCsvAtomic, appendCsvRows,
+} = require('./csvUtil');
 
 // The archive: archive/<year>.mbox (plus undated.mbox), a directory owned by
 // this project and outside Thunderbird's Mail tree, holding every message
@@ -20,6 +22,21 @@ const { readCsv, writeCsvAtomic, appendCsvRows } = require('./csvUtil');
 // header. Everything after that (new arrivals, including the rare late
 // arrival with an old date) is appended to the *current* year's file, so a
 // closed year's file is never reopened and backups skip it for good.
+//
+// Recent mail: every source (Thunderbird, Gmail, the POP3 accounts) keeps
+// its new mail in <source>/recent.mbox, with its own catalog
+// <source>/recent.csv, instead of the year file (archive:init and a
+// fetcher's first full download still write year files). That file may be
+// rewritten: mail deleted at the source during the recent period can be
+// cut out of it for good (purge; Gmail so far), and once a month mail past
+// the recent period moves on to the current year's file (appended there
+// and to catalog.csv, then cut from recent.mbox). So year files stay
+// append-only. See backend/fetch/recentMail.js.
+// A rewrite writes recent.mbox.tmp and recent.csv.tmp, then a recent.swap
+// marker, then renames both into place; openArchive() finishes a rewrite
+// that was interrupted after the marker and discards one from before it.
+// A message both in catalog.csv and recent.csv (a move interrupted before
+// the rewrite) counts as moved: the year file's copy wins.
 
 const CATALOG_COLUMNS = [
   'content_hash', 'message_id', 'archive_file', 'byte_offset', 'byte_length',
@@ -32,6 +49,18 @@ function archiveDir() {
 
 function catalogPath() {
   return path.join(archiveDir(), 'catalog.csv');
+}
+
+const RECENT_MBOX = 'recent.mbox';
+const RECENT_CATALOG = 'recent.csv';
+const RECENT_SWAP = 'recent.swap';
+
+function recentFileName(sourceId) {
+  return `${sourceId}/${RECENT_MBOX}`;
+}
+
+function isRecentFile(name) {
+  return name.split('/').pop() === RECENT_MBOX;
 }
 
 function archiveFileName(year) {
@@ -76,8 +105,8 @@ function indexCatalog(entries) {
   return { entries, byHash, byMessageId };
 }
 
-function loadCatalogEntries() {
-  return readCsv(catalogPath()).map((row) => ({
+function readCatalog(file) {
+  return readCsv(file).map((row) => ({
     contentHash: row.content_hash,
     messageId: row.message_id,
     archiveFile: row.archive_file,
@@ -87,6 +116,35 @@ function loadCatalogEntries() {
     firstFolder: row.first_folder,
     source: row.source || 'thunderbird',
   }));
+}
+
+// Source directories that have a recent.csv ("gmail").
+function recentSources() {
+  if (!fs.existsSync(archiveDir())) return [];
+  return fs.readdirSync(archiveDir(), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory()
+      && fs.existsSync(path.join(archiveDir(), entry.name, RECENT_CATALOG)))
+    .map((entry) => entry.name)
+    .sort();
+}
+
+function recentCatalogPath(sourceId) {
+  return path.join(archiveDir(), sourceId, RECENT_CATALOG);
+}
+
+// catalog.csv plus every recent.csv. withShadowed: also the recent rows
+// whose message is in catalog.csv already (an interrupted move).
+function loadCatalogEntries({ withShadowed = false } = {}) {
+  const main = readCatalog(catalogPath());
+  const inMain = new Set(main.map((entry) => entry.contentHash));
+  const recent = recentSources().flatMap((id) => readCatalog(recentCatalogPath(id)));
+  return main.concat(withShadowed ? recent : recent.filter((e) => !inMain.has(e.contentHash)));
+}
+
+function catalogFileFor(archiveFile) {
+  return isRecentFile(archiveFile)
+    ? recentCatalogPath(archiveFile.split('/')[0])
+    : catalogPath();
 }
 
 function toCatalogRow(entry) {
@@ -135,11 +193,153 @@ function archiveFilePath(name) {
   return path.join(archiveDir(), ...name.split('/'));
 }
 
+// When a message arrived, from its mbox envelope line ("From - Sat Dec 05
+// 12:00:00 2026": Thunderbird's delivery time, Gmail's INTERNALDATE, the
+// POP3 fetch time). null if unreadable.
+function arrivalDate(entry) {
+  const length = Math.min(entry.byteLength, 200);
+  const head = readRange(archiveFilePath(entry.archiveFile), entry.byteOffset, length)
+    .toString('latin1');
+  const match = /^From \S+ +([^\r\n]+)/.exec(head);
+  const date = match ? new Date(match[1].trim()) : null;
+  return date && !Number.isNaN(date.valueOf()) ? date : null;
+}
+
+// Writes <name>.tmp holding exactly `keep` (entries of any archive file;
+// written in file and offset order), reads it back and checks every
+// message. Returns the entries as they are in the new file.
+function writeFileTmp(name, keep) {
+  const tmpPath = `${archiveFilePath(name)}.tmp`;
+  fs.mkdirSync(path.dirname(tmpPath), { recursive: true });
+  const sorted = keep.slice().sort((a, b) => (a.archiveFile < b.archiveFile ? -1 : 0)
+    || (a.archiveFile > b.archiveFile ? 1 : 0) || (a.byteOffset - b.byteOffset));
+  const rewritten = [];
+  const sources = new Map();
+  const out = fs.openSync(tmpPath, 'w');
+  try {
+    let offset = 0;
+    sorted.forEach((entry) => {
+      if (!sources.has(entry.archiveFile)) {
+        sources.set(entry.archiveFile, fs.openSync(archiveFilePath(entry.archiveFile), 'r'));
+      }
+      const raw = Buffer.alloc(entry.byteLength);
+      fs.readSync(sources.get(entry.archiveFile), raw, 0, entry.byteLength, entry.byteOffset);
+      fs.writeSync(out, raw);
+      rewritten.push({ ...entry, archiveFile: name, byteOffset: offset });
+      offset += entry.byteLength;
+    });
+    fs.fsyncSync(out);
+  } finally {
+    fs.closeSync(out);
+    sources.forEach((fd) => fs.closeSync(fd));
+  }
+  const data = fs.readFileSync(tmpPath);
+  const pieces = splitMboxMessages(data, 0);
+  const ok = pieces.length === rewritten.length && pieces.every((piece, i) => (
+    piece.offset === rewritten[i].byteOffset && piece.raw.length === rewritten[i].byteLength
+    && contentHash(piece.raw) === rewritten[i].contentHash));
+  if (!ok) {
+    fs.unlinkSync(tmpPath);
+    throw new Error(`${tmpPath} did not verify after rewriting; nothing was changed.`);
+  }
+  return rewritten;
+}
+
+function recentPaths(name) {
+  const dir = path.dirname(archiveFilePath(name));
+  return {
+    mbox: path.join(dir, RECENT_MBOX),
+    csv: path.join(dir, RECENT_CATALOG),
+    swap: path.join(dir, RECENT_SWAP),
+  };
+}
+
+// Finishes (marker present) or discards (no marker) recent.mbox rewrites
+// a crash interrupted.
+function recoverRecentSwaps() {
+  if (!fs.existsSync(archiveDir())) return;
+  fs.readdirSync(archiveDir(), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .forEach((entry) => {
+      const p = recentPaths(recentFileName(entry.name));
+      if (fs.existsSync(p.swap)) {
+        [p.mbox, p.csv].forEach((file) => {
+          if (fs.existsSync(`${file}.tmp`)) fs.renameSync(`${file}.tmp`, file);
+        });
+        fs.unlinkSync(p.swap);
+        console.warn(`${p.mbox}: finished a rewrite that was interrupted.`);
+      } else {
+        [p.mbox, p.csv].forEach((file) => {
+          if (fs.existsSync(`${file}.tmp`)) fs.unlinkSync(`${file}.tmp`);
+        });
+      }
+    });
+}
+
+// Copies entries (from any archive file) to the end of `toFile`, verifies
+// them and commits them in that file's catalog. Returns the new entries.
+function copyEntriesTo(entries, toFile) {
+  if (entries.length === 0) return [];
+  const toPath = archiveFilePath(toFile);
+  fs.mkdirSync(path.dirname(toPath), { recursive: true });
+  let offset = fs.existsSync(toPath) ? fs.statSync(toPath).size : 0;
+  const buffers = [];
+  const copied = entries.map((entry) => {
+    const raw = readRange(archiveFilePath(entry.archiveFile), entry.byteOffset, entry.byteLength);
+    buffers.push(raw);
+    const copy = { ...entry, archiveFile: toFile, byteOffset: offset };
+    offset += raw.length;
+    return copy;
+  });
+  const fd = fs.openSync(toPath, 'a');
+  try {
+    fs.writeSync(fd, Buffer.concat(buffers));
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  copied.forEach((entry) => {
+    if (contentHash(readRange(toPath, entry.byteOffset, entry.byteLength)) !== entry.contentHash) {
+      throw new Error(`Copy to ${toPath} did not verify; nothing was committed.`);
+    }
+  });
+  appendCsvRows(catalogFileFor(toFile), CATALOG_COLUMNS, copied.map(toCatalogRow));
+  return copied;
+}
+
+// Rewrites a recent.mbox: `drop` (content hashes) are removed for good;
+// `move` (content hashes) are first appended to `moveTo` (a year file)
+// and committed there. Updates `archive` in place. Returns { dropped,
+// moved, kept } (entries; kept with their new offsets).
+function rewriteRecent(archive, name, { drop = new Set(), move = new Set(), moveTo = null } = {}) {
+  if (!isRecentFile(name)) throw new Error(`${name} is not a recent.mbox`);
+  const current = archive.entries.filter((entry) => entry.archiveFile === name);
+  const dropped = current.filter((entry) => drop.has(entry.contentHash));
+  const toMove = current.filter((entry) => !drop.has(entry.contentHash)
+    && move.has(entry.contentHash));
+  if (toMove.length > 0 && !moveTo) throw new Error('rewriteRecent: move without moveTo');
+  const moved = copyEntriesTo(toMove, moveTo);
+  const gone = new Set([...dropped, ...toMove].map((entry) => entry.contentHash));
+  const kept = writeFileTmp(name, current.filter((entry) => !gone.has(entry.contentHash)));
+  const p = recentPaths(name);
+  writeCsvTmp(p.csv, CATALOG_COLUMNS, kept.map(toCatalogRow));
+  fs.writeFileSync(p.swap, 'rewrite in progress\n');
+  fs.renameSync(`${p.mbox}.tmp`, p.mbox);
+  fs.renameSync(`${p.csv}.tmp`, p.csv);
+  fs.unlinkSync(p.swap);
+
+  const others = archive.entries.filter((entry) => entry.archiveFile !== name
+    && !gone.has(entry.contentHash));
+  Object.assign(archive, indexCatalog(others.concat(moved, kept)));
+  return { dropped, moved, kept };
+}
+
 // Loads the catalog and repairs the one state a crash can leave behind:
 // bytes appended to an archive file without their catalog rows. A file
 // *shorter* than its catalog says is real damage and stops everything.
 function openArchive() {
-  const entries = loadCatalogEntries();
+  recoverRecentSwaps();
+  const entries = loadCatalogEntries({ withShadowed: true });
   const ends = committedEnds(entries);
   listArchiveFiles()
     .forEach((name) => {
@@ -160,15 +360,24 @@ function openArchive() {
         fs.truncateSync(filePath, committed);
       }
     });
-  return indexCatalog(entries);
+  const archive = indexCatalog(loadCatalogEntries());
+  // Finish a move to a year file that was interrupted before recent.mbox
+  // was rewritten: drop the recent copies.
+  const shadowedIn = new Set(entries
+    .filter((entry) => isRecentFile(entry.archiveFile)
+      && archive.byHash.get(entry.contentHash) !== undefined
+      && archive.byHash.get(entry.contentHash).archiveFile !== entry.archiveFile)
+    .map((entry) => entry.archiveFile));
+  shadowedIn.forEach((name) => rewriteRecent(archive, name));
+  return archive;
 }
 
 // Appends newly arrived messages (not yet in the catalog): append + fsync
 // per target file, read every message back and check its hash, and only
 // then commit the catalog rows. Returns the committed entries.
 // `items`: [{ raw, contentHash, messageId, folder, source?, archiveFile? }].
-// `archiveFile` defaults to the current year's top-level file (Thunderbird
-// arrivals); fetchers pass their own ("gmail/2009.mbox" during a backfill).
+// `archiveFile` defaults to the source's recent.mbox (Thunderbird
+// arrivals: thunderbird/recent.mbox); fetchers pass their own.
 // `source` names where the message came from (default 'thunderbird').
 function appendArrivals(archive, items, { now = new Date() } = {}) {
   const fresh = [];
@@ -183,7 +392,7 @@ function appendArrivals(archive, items, { now = new Date() } = {}) {
   const firstSeenUtc = now.toISOString();
   const byFile = new Map();
   fresh.forEach((item) => {
-    const name = item.archiveFile || archiveFileName(now.getFullYear());
+    const name = item.archiveFile || recentFileName(item.source || 'thunderbird');
     if (!byFile.has(name)) byFile.set(name, []);
     byFile.get(name).push(item);
   });
@@ -229,7 +438,13 @@ function appendArrivals(archive, items, { now = new Date() } = {}) {
     }
   });
 
-  appendCsvRows(catalogPath(), CATALOG_COLUMNS, newEntries.map(toCatalogRow));
+  const byCatalog = new Map();
+  newEntries.forEach((entry) => {
+    const file = catalogFileFor(entry.archiveFile);
+    if (!byCatalog.has(file)) byCatalog.set(file, []);
+    byCatalog.get(file).push(toCatalogRow(entry));
+  });
+  byCatalog.forEach((rows, file) => appendCsvRows(file, CATALOG_COLUMNS, rows));
   newEntries.forEach((entry) => {
     archive.entries.push(entry);
     archive.byHash.set(entry.contentHash, entry);
@@ -348,8 +563,12 @@ function buildInitialArchive(items, { now = new Date() } = {}) {
 // changes on disk.
 let cached = null;
 function currentCatalog() {
-  const stat = fs.statSync(catalogPath());
-  const stamp = `${stat.size}:${stat.mtimeMs}`;
+  const stamp = [catalogPath(), ...recentSources().map(recentCatalogPath)]
+    .map((file) => {
+      const stat = fs.statSync(file);
+      return `${stat.size}:${stat.mtimeMs}`;
+    })
+    .join('|');
   if (!cached || cached.stamp !== stamp) {
     cached = { stamp, archive: indexCatalog(loadCatalogEntries()) };
   }
@@ -375,6 +594,14 @@ module.exports = {
   catalogPath,
   archiveFileName,
   archiveFilePath,
+  recentFileName,
+  isRecentFile,
+  recentSources,
+  recentCatalogPath,
+  catalogFileFor,
+  writeFileTmp,
+  rewriteRecent,
+  arrivalDate,
   listArchiveFiles,
   isInitialized,
   readRange,

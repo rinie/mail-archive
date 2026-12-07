@@ -63,9 +63,9 @@ function readCsv(filePath) {
   });
 }
 
-// Replaces a CSV file atomically: write .tmp, check it reads back with the
-// same row count, fsync, rename into place.
-function writeCsvAtomic(filePath, columns, rows) {
+// Writes <filePath>.tmp, checks it reads back with the same row count and
+// fsyncs it. Returns the .tmp path; the caller renames it into place.
+function writeCsvTmp(filePath, columns, rows) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const content = [columns.join(','), ...rows.map((row) => toLine(columns, row))].join('\n');
   const tmpPath = `${filePath}.tmp`;
@@ -82,7 +82,12 @@ function writeCsvAtomic(filePath, columns, rows) {
   } finally {
     fs.closeSync(fd);
   }
-  fs.renameSync(tmpPath, filePath);
+  return tmpPath;
+}
+
+// Replaces a CSV file atomically: writeCsvTmp, then rename into place.
+function writeCsvAtomic(filePath, columns, rows) {
+  fs.renameSync(writeCsvTmp(filePath, columns, rows), filePath);
 }
 
 // Appends rows to an append-only CSV (creating it with a header first if
@@ -102,5 +107,5 @@ function appendCsvRows(filePath, columns, rows) {
 }
 
 module.exports = {
-  escapeCsv, parseCsvLine, readCsv, writeCsvAtomic, appendCsvRows,
+  escapeCsv, parseCsvLine, readCsv, writeCsvTmp, writeCsvAtomic, appendCsvRows,
 };
