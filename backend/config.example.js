@@ -37,7 +37,9 @@ module.exports = {
   // JMAP call log.
   jmapPort: 8790,
   jmapUser: 'me',
-  jmapPassword: 'choose-a-local-password',
+  // The login password, in the system password store:
+  // `npm run secret -- set jmap` (or a plain jmapPassword: '...').
+  jmapPasswordSecret: 'jmap',
   bulwarkDir: path.join(__dirname, '..', 'bulwark-lite'),
   jmapLogDir: path.join(__dirname, '..'),
   // The JMAP server runs ingest itself every ingestIntervalSeconds (0 = off;
@@ -48,8 +50,9 @@ module.exports = {
   ingestSettleSeconds: 10,
   // Accounts this project fetches itself (backend/fetch/), besides what it
   // reads from Thunderbird. Passwords are never in this file: store each one
-  // with `npm run secret -- set <name>` (encrypted for your Windows user) and
-  // name it in passwordSecret. Mail is never deleted or changed on a server.
+  // with `npm run secret -- set <name>` (in the system password store: Windows
+  // Credential Manager, macOS Keychain, Linux Secret Service) and name it in
+  // passwordSecret. Mail is never deleted or changed on a server.
   // labelPrefix: where the account's folders/labels go ('' = top level).
   // A Gmail backfill can take several runs (Gmail limits daily downloads);
   // fetchBudgetPerRun caps messages per source per run.
@@ -97,6 +100,10 @@ module.exports = {
     'xs4all/Inbox': 'Inbox',
     'thunderbird/Inbox': 'Inbox',
   },
+  // Passwords: the system password store under this service name. Old
+  // Windows DPAPI files in secretsDir are still read until
+  // `npm run secret -- migrate` moves them over.
+  secretsService: 'mail-archive',
   secretsDir: path.join(__dirname, '..', 'secrets'),
   // Drafts and attachments uploaded while writing mail (not the archive).
   draftsDir: path.join(__dirname, '..', 'drafts'),

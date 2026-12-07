@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@duckdb/node-api": "1.5.5-r.1",
+    "@napi-rs/keyring": "2.1.2",
     "imapflow": "2.12.2",
     "mailparser": "^3.7.1",
     "nodemailer": "9.0.3"

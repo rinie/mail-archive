@@ -66,13 +66,18 @@ Edit `backend/config.js` (gitignored): the Thunderbird profile and mail
 folder, the JMAP login, and the mail sources to fetch. The comments in
 `config.example.js` explain each setting.
 
-Passwords are never in the config. Store each one, encrypted for your
-Windows user, under the name the source's `passwordSecret` gives:
+Passwords are never in the config. They go into the operating system's
+password store (Windows Credential Manager, macOS Keychain, Linux Secret
+Service), under the name the source's `passwordSecret` (or the JMAP
+login's `jmapPasswordSecret`) gives:
 
 ```cmd
 npm run secret -- set gmail
 npm run secret -- check gmail
 ```
+
+Older setups kept them as Windows DPAPI files in `secrets\`; those still
+work, and `npm run secret -- migrate` moves them into the password store.
 
 Gmail needs an app password (two-step verification on).
 
@@ -91,7 +96,8 @@ npm run autostart -- install
 
 starts the JMAP server now and at every logon (Windows Task Scheduler,
 restarted if it fails). Open http://localhost:8790/ and log in with the
-`jmapUser` / `jmapPassword` from the config. Also:
+`jmapUser` from the config and the password stored as its
+`jmapPasswordSecret`. Also:
 `npm run autostart -- stop | restart | status | remove`.
 
 Without autostart: `npm run jmap`.
@@ -108,13 +114,15 @@ Without autostart: `npm run jmap`.
 | `npm run archive:verify` | check every archived message against the catalog |
 | `npm run index:rebuild` | build a new index from the archive; `-- --replace` swaps it in (server stopped) |
 | `npm run hidden -- list` | mail hidden by emptying Trash; `unhide <id>` brings it back |
-| `npm run secret -- set <name>` | store a password (`check <name>` tests it) |
+| `npm run secret -- set <name>` | store a password (also `check` / `delete <name>`, and `migrate` for old DPAPI files) |
 | `npm run lint` | ESLint |
 
 ## Backups
 
-Back up `archive\` and `backend\config.js`, plus `secrets\` if you don't
-want to re-enter the passwords. Everything else is regenerated:
+Back up `archive\` and `backend\config.js`. Passwords are in the system
+password store, not in a file: on a new computer you enter them again with
+`npm run secret -- set <name>` (a Gmail app password can simply be
+regenerated). Everything else is regenerated:
 `mail.duckdb` by `npm run index:rebuild -- --replace`, `locations\` by the next ingest.
 `drafts\` holds unsent drafts only.
 
