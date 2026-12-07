@@ -208,7 +208,7 @@ class JmapStore {
     this.version = 0;
     this.changeLog = [];
     this.connection = null;
-    this.catalogCount = 0;
+    this.knownHashes = new Set();
     this.threads = new Threads();
     this.threadsBuilt = false;
   }
@@ -235,7 +235,7 @@ class JmapStore {
 
     this.buildMailboxes();
     this.addCatalogEntries(catalog, byMessageId);
-    this.catalogCount = catalog.length;
+    this.knownHashes = new Set(catalog.map((entry) => entry.contentHash));
     await Promise.all(draftStore.listDrafts().map((saved) => this.addDraft(saved)));
     this.threads.build(this.allEmails.values());
     this.threadsBuilt = true;
@@ -361,6 +361,7 @@ class JmapStore {
           preview: (meta.preview || '').replace(/\s+/g, ' ').trim().slice(0, 256),
           hasAttachment: Boolean(meta.has_attachments),
           size: entry.byteLength,
+          groupKey: key,
           threadRefs: referencesOf(
             rawHeader(headerText, 'In-Reply-To'),
             rawHeader(headerText, 'References'),
@@ -386,12 +387,13 @@ class JmapStore {
     return { created, joined: Array.from(joined) };
   }
 
-  // After an ingest run: adds messages appended to the archive since we
-  // last looked (catalog.csv is append-only) and picks up label changes.
-  // Returns how many emails were added.
+  // After an ingest run: adds messages archived since we last looked, drops
+  // purged ones, follows moved ones (syncLocations) and picks up label
+  // changes. Returns how many emails were added.
   async syncFromArchive() {
     const entries = archiveStore.loadCatalogEntries();
-    const fresh = entries.slice(this.catalogCount);
+    this.syncLocations(entries);
+    const fresh = entries.filter((entry) => !this.knownHashes.has(entry.contentHash));
     if (fresh.length === 0) {
       this.refreshLabelsIfChanged();
       return 0;
@@ -399,10 +401,53 @@ class JmapStore {
     const byMessageId = await loadMetadata(this.connection, fresh.map((e) => e.messageId));
     this.sourceFlags = loadSourceFlags();
     const { created, joined } = this.addCatalogEntries(fresh, byMessageId);
-    this.catalogCount = entries.length;
+    fresh.forEach((entry) => this.knownHashes.add(entry.contentHash));
     this.searchCache.clear();
     this.refreshLabelsIfChanged({ force: true, createdIds: created, changedIds: joined });
     return created.length;
+  }
+
+  // Follows a rewritten recent.mbox (recentMail.js): copies no longer in
+  // the catalog are dropped (an email with none left is destroyed for the
+  // client), and emails read their bytes from wherever the catalog now
+  // says. Synchronous, so no request reads stale offsets in between.
+  // Returns how many emails were destroyed.
+  syncLocations(entries = archiveStore.loadCatalogEntries()) {
+    const byHash = new Map(entries.map((entry) => [entry.contentHash, entry]));
+    const destroyed = [];
+    this.allEmails.forEach((email) => {
+      if (email.draft) return;
+      const live = email.members.filter((hash) => byHash.has(hash));
+      if (live.length === 0) {
+        destroyed.push(email);
+        return;
+      }
+      // eslint-disable-next-line no-param-reassign
+      if (live.length !== email.members.length) email.members = live;
+      const entry = byHash.get(live.includes(email.hash) ? email.hash : live[0]);
+      Object.assign(email, {
+        filePath: path.join(config.archiveDir, entry.archiveFile),
+        byteOffset: entry.byteOffset,
+        byteLength: entry.byteLength,
+      });
+    });
+    const mailboxIds = new Set();
+    destroyed.forEach((email) => {
+      Object.keys(email.mailboxIds).forEach((id) => mailboxIds.add(id));
+      this.allEmails.delete(email.id);
+      if (this.groups.get(email.groupKey) === email) this.groups.delete(email.groupKey);
+      this.threads.remove(email);
+      this.parseCache.delete(email.id);
+    });
+    this.knownHashes = new Set(Array.from(this.knownHashes).filter((hash) => byHash.has(hash)));
+    if (destroyed.length > 0) {
+      this.searchCache.clear();
+      this.rebuildVisible();
+      this.commitChanges({
+        emailIds: destroyed.map((email) => email.id), mailboxIds: Array.from(mailboxIds),
+      });
+    }
+    return destroyed.length;
   }
 
   buildMailboxes() {

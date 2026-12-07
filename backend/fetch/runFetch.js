@@ -5,6 +5,7 @@ const labelStore = require('../ingest/labelStore');
 const { loadState, saveState } = require('./sourceState');
 const { fetchImapSource } = require('./imapSource');
 const { fetchPop3Source } = require('./pop3Source');
+const { maintainRecent, thunderbirdSource } = require('./recentMail');
 
 // Runs the configured fetch sources (config.sources): POP3 and IMAP
 // accounts whose mail this project downloads itself, next to what ingest
@@ -20,18 +21,26 @@ const { fetchPop3Source } = require('./pop3Source');
 
 const DEFAULT_BUDGET = 2000;
 
+function logRecent(id, recent) {
+  if (recent.purged > 0 || recent.moved > 0) {
+    console.log(`[recent ${id}] ${recent.purged} deleted for good (gone at the source), `
+      + `${recent.moved} moved to the year file`);
+  }
+}
+
 // applyKeywords: given by the JMAP server, which owns the client's keyword
 // state, so Gmail's read/starred changes reach it (gmailLabelSync.js).
+// onArchiveRewrite: called right after a recent.mbox was rewritten
+// (recentMail.js), so the server's view picks up the new offsets.
 async function runFetchers({
   only = null, budget = config.fetchBudgetPerRun ?? DEFAULT_BUDGET, quiet = false,
-  applyKeywords = null,
+  applyKeywords = null, onArchiveRewrite = null,
 } = {}) {
   const sources = (config.sources || [])
     .filter((source) => source.enabled !== false && (!only || source.id === only));
   const totals = {
     fetched: 0, archived: 0, errors: 0, sources: [],
   };
-  if (sources.length === 0) return totals;
   if (!archiveStore.isInitialized()) {
     throw new Error('Archive not initialized; run `npm run archive:init` first.');
   }
@@ -49,6 +58,7 @@ async function runFetchers({
       state,
       backfillDone: state.backfillDone,
       applyKeywords,
+      onArchiveRewrite,
     };
     const started = Date.now();
     try {
@@ -71,6 +81,8 @@ async function runFetchers({
           + `, ${sync.flagChanges} read/starred change(s)`
           + `${sync.gone > 0 ? `, ${sync.gone} message(s) gone from Gmail` : ''}`);
       }
+      // eslint-disable-next-line no-await-in-loop
+      logRecent(source.id, await maintainRecent(ctx));
       if (!quiet || result.fetched > 0) {
         console.log(
           `[fetch ${source.id}] ${result.fetched} fetched, ${result.archived} archived new`
@@ -84,6 +96,21 @@ async function runFetchers({
       // Gmail's "Application-specific password required") is in responseText.
       const reason = err.responseText ? ` (server: ${err.responseText})` : '';
       console.error(`[fetch ${source.id}] failed: ${err.message}${reason}`);
+    }
+  }
+  // Thunderbird's recent mail (ingest puts it in thunderbird/recent.mbox).
+  if (!only) {
+    try {
+      logRecent('thunderbird', await maintainRecent({
+        source: thunderbirdSource(),
+        archive,
+        labels: labelStore.loadLabels('thunderbird'),
+        connection,
+        onArchiveRewrite,
+      }));
+    } catch (err) {
+      totals.errors += 1;
+      console.error(`[recent thunderbird] failed: ${err.message}`);
     }
   }
   return totals;

@@ -2,7 +2,7 @@
 
 ## Goal
 
-One archive that never forgets, for all of the user's mail: 26 years of
+One archive, for all of the user's mail: 26 years of
 Thunderbird (POP3, xs4all) mail, Gmail, and the xs4all and KuK POP3
 accounts. Every message ever seen is stored once, byte for byte, in
 per-year mbox files under `archive/`; folders and Gmail labels become
@@ -348,7 +348,10 @@ newly seen messages to the current year's archive file straight away, not
 at year end. Otherwise Thunderbird's mbox is the only copy during the
 warm window, and a deletion followed by compaction loses the message before
 the archive sees it. The current year's file only grows; after the year
-closes it's sealed.
+closes it's sealed. (Since 2026-12-07 new mail lands in the source's
+`recent.mbox` first and reaches the year file a month or two later; see
+"Recent mail and deleting for good" below. Mail deleted in Gmail during
+that recent period is the one thing the archive forgets, on purpose.)
 
 **`tb_changes.csv` records what Thunderbird did.** Append-only:
 `detected_at, message_id, sha256, tb_folder, change, new_folder`, where
@@ -691,6 +694,59 @@ can use `jmapPasswordSecret` too. `npm run secret -- migrate` moves the old
 `.dpapi.migrated`); until then they are still read as a fallback. Input
 for `set` is hidden (stars) on a terminal.
 
+**Recent mail and deleting for good (2026-12-07).** The user wants mail
+deleted in Gmail during the recent period gone from the archive too (it
+used to be kept, labelled `gmail/Deleted`), and year files that are never
+rewritten. So new mail of every source -- Thunderbird, Gmail, xs4all,
+KuK, KuK's sent copies -- goes to `archive/<source>/recent.mbox` with its
+own `recent.csv` (same columns as `catalog.csv`), not to the year file;
+archive:init and a fetcher's first full download still write year files.
+`loadCatalogEntries()` returns `catalog.csv` plus every `recent.csv`, so
+readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
+- Purge (`backend/fetch/recentMail.js`, after each fetch run): a Gmail
+  message in `recent.mbox` carrying `gmail/Deleted` (gone from Gmail: Trash
+  emptied -- by the user or Gmail's 30-day purge -- deleted forever, or
+  marked as spam) is cut out of `recent.mbox`, its index rows are deleted
+  and `purged.csv` logs the content hash (nothing else). Gmail's copy only:
+  a Thunderbird or POP3 copy with other bytes stays, with its own labels;
+  when the very same bytes also came from another source (label events
+  from that source), nothing is removed (`recent.json` `keptDeleted`).
+  Mail in Gmail's Trash stays in Bulwark's Trash until Gmail purges it.
+  Other sources don't purge (yet): no deletion signal is followed there.
+- Monthly move: on the first fetch run of a month, mail that arrived before
+  the recent period (envelope date: Thunderbird's delivery time, Gmail's
+  INTERNALDATE, the POP3 fetch time; `recentDays`, for Gmail
+  `labelSyncDays`, default 60) is appended to the current year's file
+  (Thunderbird: the top-level one) and committed in `catalog.csv`, then cut
+  from `recent.mbox`. So a year file holds mail by the month it went cold:
+  `2027.mbox` starts with November/December 2026 mail. `recent.json`
+  `lastMove` remembers the month.
+- Crash safety: a rewrite writes `recent.mbox.tmp` and `recent.csv.tmp`
+  (read back and hash-checked), then a `recent.swap` marker, then renames
+  both; `openArchive()` finishes a marked rewrite and discards an unmarked
+  one. A move interrupted between the year-file commit and the rewrite
+  leaves the message in both catalogs: the year file's copy wins and the
+  next run drops the recent one (verify reports it meanwhile). Appends to
+  `recent.mbox` are committed by `recent.csv` exactly as year files are by
+  `catalog.csv` (an uncommitted tail is truncated).
+- The JMAP server follows a rewrite synchronously (`onArchiveRewrite` ->
+  `syncLocations`): purged emails are destroyed for the client, the rest
+  read from their new offsets. `syncFromArchive` now diffs by content hash
+  instead of assuming `catalog.csv` only grows.
+- Switch-over: `migrateRecentMbox.js` (dry run by default; `--apply` with
+  the server stopped) splits each source's current-year file once: mail
+  gone from Gmail (Gmail-only bytes) deleted, recent mail (envelope date,
+  or seen by the last Gmail label sync) to `recent.mbox`, the rest stays.
+  Live dry run: Thunderbird 201 of 502 to recent; Gmail 457 to recent and
+  378 deleted of 2,214; xs4all and KuK 1 each. The previous year files and
+  `catalog.csv` are kept as `*.pre-recent-<time>` (they hold the deleted
+  mail: delete them once verify is clean).
+- Tested end to end on a scratch archive with a Gmail-like test server
+  (`recent_mbox_test.js`, 50 checks): switch-over, new mail, Gmail delete
+  forever, Trash then purge, live monthly move for Gmail and Thunderbird
+  with bodies still readable under the running server, index cleanup,
+  interrupted rewrite and move. The earlier suites and the send test pass.
+
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
 3) Thunderbird trimming, tested on copies (original / trimmed / restored);
@@ -846,7 +902,6 @@ mail-archive/
   archive/                  # gitignored: THE archive -- back this up
   locations/                # gitignored: per-Thunderbird-file message ids
   drafts/                   # gitignored: unsent drafts + uploads
-  secrets/                  # gitignored: old DPAPI files (*.dpapi.migrated)
   bulwark-lite/             # gitignored: Bulwark Lite release
   mail.duckdb               # gitignored: the index
   jmap-server.log           # gitignored: autostart server output

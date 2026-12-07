@@ -386,7 +386,9 @@ function startIngestLoop(store) {
         const ingested = await runIngest({ quiet: true });
         // Then the accounts this project fetches itself (config.sources).
         const fetchTotals = await runFetchers({
-          quiet: true, applyKeywords: (changes) => store.applySourceKeywords(changes),
+          quiet: true,
+          applyKeywords: (changes) => store.applySourceKeywords(changes),
+          onArchiveRewrite: () => store.syncLocations(),
         });
         return { totals: ingested, fetched: fetchTotals, added: await store.syncFromArchive() };
       });
