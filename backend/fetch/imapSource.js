@@ -2,6 +2,7 @@ const { ImapFlow } = require('imapflow');
 const { sourcePassword } = require('./secrets');
 const { storeFetched } = require('./arrivals');
 const { saveState, appendSeen } = require('./sourceState');
+const { syncGmailLabels } = require('./gmailLabelSync');
 
 // Fetches new mail from an IMAP account into the archive. Read-only on the
 // server: every mailbox is opened with EXAMINE and bodies are fetched with
@@ -81,6 +82,7 @@ async function fetchImapSource(source, ctx, { budget = Infinity } = {}) {
   let fetchedCount = 0;
   let archived = 0;
   let caughtUp = true;
+  let labelSync = null;
   await client.connect();
   try {
     const mailboxes = selectMailboxes(source, await client.list());
@@ -143,10 +145,19 @@ async function fetchImapSource(source, ctx, { budget = Infinity } = {}) {
         lock.release();
       }
     }
+    // Gmail stays the primary client: follow its label changes on recent
+    // mail (gmailLabelSync.js), once everything has been fetched.
+    if (state.backfillDone && caughtUp) {
+      labelSync = await syncGmailLabels(client, source, ctx, {
+        mailboxes, labelsFor: (mailbox, msg) => messageLabels(source, mailbox, msg),
+      });
+    }
   } finally {
     await client.logout().catch(() => {});
   }
-  return { fetched: fetchedCount, archived, caughtUp };
+  return {
+    fetched: fetchedCount, archived, caughtUp, labelSync,
+  };
 }
 
 module.exports = {

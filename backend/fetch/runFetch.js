@@ -61,6 +61,11 @@ async function runFetchers({
       totals.fetched += result.fetched;
       totals.archived += result.archived;
       totals.sources.push({ id: source.id, ...result });
+      if (result.labelSync && result.labelSync.changes > 0) {
+        const { changes, gone } = result.labelSync;
+        console.log(`[fetch ${source.id}] followed Gmail: ${changes} label change(s)`
+          + `${gone > 0 ? `, ${gone} message(s) gone from Gmail` : ''}`);
+      }
       if (!quiet || result.fetched > 0) {
         console.log(
           `[fetch ${source.id}] ${result.fetched} fetched, ${result.archived} archived new`

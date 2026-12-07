@@ -18,7 +18,9 @@ const draftStore = require('./draftStore');
 //   content hash. Metadata for lists (subject, from, date, preview) comes
 //   from mail.duckdb; full bodies are parsed from the archive on demand.
 // - A Mailbox is a label (labelStore.js: labels.csv + label_events.csv):
-//   Thunderbird folders, the always-present Inbox, Archive and Trash, and
+//   the always-present top-level Inbox, Archive, Trash, Sent and Drafts
+//   (fed by config.mainMailboxes), each account's labels under its prefix
+//   (thunderbird/..., gmail/..., kuk/...), and
 //   a "Deleted in Thunderbird" mailbox for messages carrying
 //   TB_DELETED_LABEL (shown only there, so they don't clutter folders).
 //   Moving an email between mailboxes in the client (archive, move, trash)

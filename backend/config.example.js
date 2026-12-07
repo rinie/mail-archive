@@ -57,10 +57,13 @@ module.exports = {
     // {
     //   id: 'gmail', type: 'imap', gmail: true, host: 'imap.gmail.com', port: 993,
     //   user: 'you@gmail.com', passwordSecret: 'gmail', labelPrefix: 'gmail',
+    //   // Gmail stays your main client: follow its label changes (archive,
+    //   // trash, labels, deleted forever) on mail up to this many days old.
+    //   labelSyncDays: 60,
     // },
     // {
     //   id: 'xs4all', type: 'pop3', host: 'pop.xs4all.nl', port: 995,
-    //   user: 'you', passwordSecret: 'xs4all', labelPrefix: '',
+    //   user: 'you', passwordSecret: 'xs4all', labelPrefix: 'xs4all',
     // },
     // {
     //   id: 'kuk', type: 'pop3', host: '<your Cloud86 POP3 host>', port: 995,
@@ -76,6 +79,23 @@ module.exports = {
   recipientLabels: [
     // { address: 'example.nl', label: 'kuk/Inbox' },
   ],
+  // Thunderbird's folders become labels under this prefix
+  // ('thunderbird/Inbox'); '' puts them at the top level.
+  thunderbirdLabelPrefix: 'thunderbird',
+  // The client's own mailboxes are the top-level labels (Inbox, Sent, Trash,
+  // Archive). New mail an account puts in one of these labels also goes
+  // into the top-level twin, and leaves it again when the account takes the
+  // label away (a Gmail label change, a Thunderbird move). Switching an
+  // existing archive over: backend/ingest/migrateMainMailboxes.js.
+  mainMailboxes: {
+    'gmail/Inbox': 'Inbox',
+    'gmail/Sent': 'Sent',
+    'gmail/Trash': 'Trash',
+    'gmail/All Mail': 'Archive',
+    'kuk/Inbox': 'Inbox',
+    'xs4all/Inbox': 'Inbox',
+    'thunderbird/Inbox': 'Inbox',
+  },
   secretsDir: path.join(__dirname, '..', 'secrets'),
   // Drafts and attachments uploaded while writing mail (not the archive).
   draftsDir: path.join(__dirname, '..', 'drafts'),

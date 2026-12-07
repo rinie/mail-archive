@@ -12,8 +12,13 @@ Bulwark over a small local
   `archive/<source>/<year>.mbox`). Closed years are written once and never
   change again, so incremental backups skip them.
 - **Labels, not folders.** Thunderbird folders, Gmail labels and POP3
-  accounts all become labels, kept as an append-only event log. Deleting in
-  a client only hides mail; it stays in the archive.
+  accounts all become labels (`thunderbird/…`, `gmail/…`, `kuk/…`),
+  kept as an append-only event log. Bulwark's Inbox, Sent, Trash and
+  Archive are fed from the accounts' own (`mainMailboxes`). Deleting in a
+  client only hides mail; it stays in the archive.
+- **Gmail stays the main client.** The archive only reads Gmail, but
+  follows its label changes (archive, trash, labels, deleted forever) on
+  mail up to 60 days old. KuK is read and sent from Bulwark.
 - **The index is disposable.** `mail.duckdb` can be rebuilt from the archive
   at any time.
 

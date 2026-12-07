@@ -102,8 +102,11 @@ async function storeFetched(ctx, fetched) {
       source: source.id,
       archiveFile: placementFile(source, message.year, backfillDone, now),
     });
-    [...item.labels, ...recipientLabels(raw)]
-      .forEach((label) => labels.add(message.contentHash, label));
+    item.labels.forEach((label) => labels.add(message.contentHash, label));
+    // A recipient rule says who the mail was for, not whether it is in an
+    // inbox: no main-mailbox twin.
+    recipientLabels(raw)
+      .forEach((label) => labels.add(message.contentHash, label, { twin: false }));
     if (!pending.has(message.contentHash)) pending.set(message.contentHash, item.keywords || []);
     rows.push({ key: item.key, contentHash: message.contentHash });
   }
