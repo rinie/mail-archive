@@ -17,7 +17,7 @@
     "autostart": "node backend/jmap/autostart.js"
   },
   "dependencies": {
-    "@duckdb/node-api": "1.5.5-r.1",
+    "@duckdb/node-api": "2.0.1-r.1",
     "@napi-rs/keyring": "2.1.2",
     "imapflow": "2.12.2",
     "mailparser": "^3.7.1",
