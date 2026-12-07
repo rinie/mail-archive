@@ -323,8 +323,10 @@ it only loses on compression, which doesn't affect the goals.
   has zstd built into `zlib`, so neither needs a dependency). Not `.zip`:
   it unpacks to one file per message, not an mbox. No zstd dictionaries:
   the dictionary would become a file the archive can't be read without.
-- **Not adopted:** Quack (beta extension, no documented Node client, and
-  one Node process can own `mail.duckdb` anyway); DuckLake inlining (built
+- **Not adopted (yet):** Quack -- correction 2026-12-07: it is part of
+  DuckDB 2.0, not a beta extension; this project is still on
+  `@duckdb/node-api` 1.5.5 and one Node process owns `mail.duckdb`, so
+  revisit it when moving to DuckDB 2.0. Also not adopted: DuckLake inlining (built
   for frequent small edits, which closed years of POP3 mail never get);
   Stalwart (it would own the mail in its own format). Google's one-query
   mbox export (`COPY ... FORMAT CSV`) is lossy: it doesn't escape `>From `,
@@ -614,6 +616,40 @@ and stored password (Cloud86: `krachtuitkwetsbaarheid.nl`, port 465, SSL).
   restart. A real test message through Cloud86 arrived in Gmail
   (2026-12-06).
 
+**Main mailboxes; Gmail stays the primary client (2026-12-07).** Gmail
+has been the user's main client for years and stays it; the archive is
+archive-only, except KuK, which is read and sent from Bulwark (Gmail's
+Gmailify ends, so KuK mail no longer reaches Gmail). xs4all is fetched
+read-only; its active contacts all moved to Gmail.
+- Bulwark's own mailboxes are the top-level labels (Inbox, Sent, Trash,
+  Archive, Drafts). Every account's labels sit under a prefix:
+  `thunderbird/` (new setting `thunderbirdLabelPrefix`), `gmail/`,
+  `kuk/`, `xs4all/`.
+- `mainMailboxes` maps account labels to a top-level twin
+  (`gmail/Inbox` -> Inbox, `gmail/Sent` -> Sent, `gmail/Trash` -> Trash,
+  `gmail/All Mail` -> Archive, `kuk/Inbox`, `xs4all/Inbox` and
+  `thunderbird/Inbox` -> Inbox). When ingest or a fetch adds such a label
+  the twin is added; when it removes it (a Thunderbird move, a Gmail label
+  change) the twin goes too, unless another label still maps to it.
+  Client changes never touch twins; recipient rules add no twin (mail
+  Gmail had archived for the KuK address doesn't belong in the Inbox).
+- **Gmail label sync** (`gmailLabelSync.js`, `labelSyncDays: 60`): every
+  fetch run re-reads the labels of Gmail mail up to 60 days old (by
+  INTERNALDATE) and makes the message's `gmail/...` labels match, twins
+  following. Gone from Gmail inside the window (deleted forever, or marked
+  as spam) -> only `gmail/Deleted`. Older mail is frozen. 60 days covers
+  Gmail's 30-day Trash purge. Read/starred state is not synced, and
+  nothing is ever written to Gmail.
+- Switch-over: `migrateMainMailboxes.js` (dry run by default) moves every
+  label Thunderbird put on a message under `thunderbird/` (22,848 on the
+  live archive) and adds the Gmail twins (27,134); a client-set Archive or
+  Sent stays. It writes label events (source `migration`) after copying
+  `label_events.csv`; undoing is putting that copy back.
+- Tested end to end on a scratch archive with a Gmail-like test server:
+  migration, Gmail archive / trash / relabel / delete-forever / new mail,
+  frozen old mail, Thunderbird arrival and move, and Bulwark's mailbox tree
+  over JMAP.
+
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
 3) Thunderbird trimming, tested on copies (original / trimmed / restored);
@@ -726,9 +762,10 @@ are needed); header/MIME/attachment parsing is left to `mailparser`.
   `archiveLock.js`), Thunderbird ingest (`runIngest.js`, `mboxParser.js`,
   `ingestState.js`, `locationIndex.js`, `discoverMboxFiles.js`), first
   import (`archiveInit.js`), `verifyArchive.js`, `rebuildIndex.js`,
-  `hiddenMail.js`.
+  `hiddenMail.js`, `migrateMainMailboxes.js` (one-off).
 - `backend/fetch/`: Gmail over IMAP (`imapSource.js`, labels from
-  `X-GM-LABELS`) and POP3 (`pop3Client.js`, `pop3Source.js`), per-source
+  `X-GM-LABELS`; `gmailLabelSync.js` follows Gmail's label changes on
+  recent mail) and POP3 (`pop3Client.js`, `pop3Source.js`), per-source
   state (`sourceState.js`), DPAPI secrets (`secrets.js`),
   `recipientLabels` (`arrivals.js`). Never deletes or changes anything on a
   server.

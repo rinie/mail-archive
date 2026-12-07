@@ -29,6 +29,15 @@ const {
 // can show it apart (and restore it by removing that label) while the
 // archive keeps it either way. Labels starting with ":" are such system
 // markers, never folders (a colon can't occur in a Windows folder name).
+//
+// Main mailboxes: the client's own mailboxes are the top-level labels
+// (Inbox, Sent, Trash, Archive); each account's labels sit under a prefix
+// (thunderbird/, gmail/, kuk/, ...). config.mainMailboxes maps account
+// labels to a top-level twin, e.g. { 'gmail/Inbox': 'Inbox' }: when ingest
+// or a fetch adds such a label, the twin is added too, and when it takes
+// the label away again (a Thunderbird move, a Gmail label change) the twin
+// goes with it -- unless another of the message's labels still maps to it.
+// Changes made in the client (source "client") never touch twins.
 
 const LABEL_COLUMNS = ['content_hash', 'label'];
 const EVENT_COLUMNS = ['at', 'content_hash', 'label', 'op', 'source'];
@@ -55,13 +64,20 @@ function tbChangesPath() {
   return path.join(config.archiveDir, 'tb_changes.csv');
 }
 
-// "Inbox", "AA/Sioen", "Privé/Bruiloft": a Thunderbird folder's path under
-// the account root, with the ".sbd" subfolder suffix dropped.
+// "thunderbird/Inbox", "thunderbird/AA/Sioen": a Thunderbird folder's path
+// under the account root, with the ".sbd" subfolder suffix dropped, under
+// config.thunderbirdLabelPrefix ('' = top level).
 function folderLabel(mboxPath) {
-  return path.relative(config.mailRootDir, mboxPath)
+  const folder = path.relative(config.mailRootDir, mboxPath)
     .split(path.sep)
     .map((segment) => segment.replace(/\.sbd$/, ''))
     .join('/');
+  const prefix = config.thunderbirdLabelPrefix || '';
+  return prefix ? `${prefix}/${folder}` : folder;
+}
+
+function mainMailboxes() {
+  return config.mainMailboxes || {};
 }
 
 const pairKey = (hash, label) => `${hash}\t${label}`;
@@ -99,10 +115,14 @@ class LabelSet {
     return this.history.has(pairKey(hash, label));
   }
 
-  add(hash, label) {
+  // { twin: false }: don't add the label's main-mailbox twin (e.g. a label
+  // from a recipient rule, which says nothing about the inbox).
+  add(hash, label, { twin = true } = {}) {
     if (this.has(hash, label)) return false;
     this.apply(hash, label, 'add');
     this.pending.push({ hash, label, op: 'add' });
+    const main = mainMailboxes()[label];
+    if (twin && main && this.source !== 'client') this.add(hash, main, { twin: false });
     return true;
   }
 
@@ -110,6 +130,12 @@ class LabelSet {
     if (!this.has(hash, label)) return false;
     this.apply(hash, label, 'remove');
     this.pending.push({ hash, label, op: 'remove' });
+    const map = mainMailboxes();
+    const main = map[label];
+    if (main && this.source !== 'client'
+      && !this.labelsOf(hash).some((other) => map[other] === main)) {
+      this.remove(hash, main);
+    }
     return true;
   }
 
@@ -167,6 +193,7 @@ module.exports = {
   labelEventsPath,
   tbChangesPath,
   folderLabel,
+  mainMailboxes,
   loadLabels,
   labelEventsStamp,
   appendTbChanges,
