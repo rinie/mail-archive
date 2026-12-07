@@ -628,6 +628,41 @@ class JmapStore {
     email.keywords = { ...keywords }; // eslint-disable-line no-param-reassign
   }
 
+  // Read/starred changes made in Gmail (gmailLabelSync.js): [{ hash,
+  // changes: [{ keyword, value }] }], hash = the Gmail copy's. They win over
+  // what the client had set, like a change made in the client. Returns the
+  // hashes not (yet) in the client, for the next run.
+  applySourceKeywords(list) {
+    const byHash = new Map();
+    this.allEmails.forEach((email) => {
+      if (!email.draft) email.members.forEach((hash) => byHash.set(hash, email));
+    });
+    const missed = [];
+    const changed = new Set();
+    const mailboxIds = new Set();
+    list.forEach(({ hash, changes }) => {
+      const email = byHash.get(hash);
+      if (!email) {
+        missed.push(hash);
+        return;
+      }
+      const override = this.overrides.get(email.hash) || {};
+      changes.forEach(({ keyword, value }) => {
+        override[keyword] = value;
+      });
+      this.overrides.set(email.hash, override);
+      const before = JSON.stringify(email.keywords);
+      email.keywords = this.keywordsOf(email);
+      if (JSON.stringify(email.keywords) !== before) {
+        changed.add(email.id);
+        Object.keys(email.mailboxIds).forEach((id) => mailboxIds.add(id));
+      }
+    });
+    if (list.length > missed.length) this.saveKeywords();
+    this.commitChanges({ emailIds: Array.from(changed), mailboxIds: Array.from(mailboxIds) });
+    return missed;
+  }
+
   saveKeywords() {
     const rows = [];
     this.overrides.forEach((keywords, hash) => {

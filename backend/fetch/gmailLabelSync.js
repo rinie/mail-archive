@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { readCsv } = require('../ingest/csvUtil');
 const { sourceDir } = require('./sourceState');
+const { loadSourceFlags } = require('./arrivals');
 
 // Follows what happens in Gmail to recent mail. Gmail stays the primary
 // client; the archive only reads it. A message's labels are taken when it
@@ -16,11 +17,19 @@ const { sourceDir } = require('./sourceState');
 // (deleted forever, or marked as spam when spam isn't fetched) keeps
 // nothing but <prefix>/Deleted -- the archive itself keeps it, as always.
 //
+// Read and starred state ($seen, $flagged) follow Gmail the same way, but
+// only inside the JMAP server (ctx.applyKeywords), which owns the client's
+// keyword state: a keyword changes when Gmail's state differs from what the
+// last run saw in Gmail -- so marking something in Bulwark sticks until it
+// changes in Gmail again. A fetch run from the command line leaves keywords
+// for the server's next run.
+//
 // archive/sources/<id>/label_sync.json remembers the messages seen inside
-// the window on the last run ({ tracked: { <X-GM-MSGID>: { hash, date } } })
-// to notice disappearances.
+// the window on the last run ({ tracked: { <X-GM-MSGID>: { hash, date,
+// keywords } } }) to notice disappearances and keyword changes.
 
 const CHUNK = 500;
+const SYNCED_KEYWORDS = ['$seen', '$flagged'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function syncStatePath(sourceId) {
@@ -60,10 +69,22 @@ function applyLabels(labels, hash, prefix, wanted) {
   return removed.length + added.length;
 }
 
+const keywordText = (list) => SYNCED_KEYWORDS.filter((k) => list.includes(k)).join(' ');
+
+// Keyword changes between two keyword texts: [{ keyword, value }].
+function keywordDiff(before, after) {
+  const was = before.split(' ');
+  const now = after.split(' ');
+  return SYNCED_KEYWORDS
+    .filter((keyword) => was.includes(keyword) !== now.includes(keyword))
+    .map((keyword) => ({ keyword, value: now.includes(keyword) }));
+}
+
 // `mailboxes`: the selected mailboxes (All Mail, Trash, maybe Spam);
-// `labelsFor(mailbox, msg)`: the archive labels for a fetched message.
+// `labelsFor(mailbox, msg)` / `keywordsFor(msg)`: the archive labels and
+// keywords for a fetched message.
 async function syncGmailLabels(client, source, ctx, {
-  mailboxes, labelsFor, now = new Date(),
+  mailboxes, labelsFor, keywordsFor = () => [], now = new Date(),
 }) {
   const days = source.labelSyncDays ?? 0;
   if (!source.gmail || !(days > 0)) return null;
@@ -73,6 +94,7 @@ async function syncGmailLabels(client, source, ctx, {
   const previous = loadSyncState(source.id).tracked;
   const tracked = {};
   const wanted = new Map();
+  const gmailKeywords = new Map(); // X-GM-MSGID -> keyword text now
 
   // eslint-disable-next-line no-restricted-syntax
   for (const mailbox of mailboxes) {
@@ -86,7 +108,7 @@ async function syncGmailLabels(client, source, ctx, {
       for (let i = 0; i < uids.length; i += CHUNK) {
         // eslint-disable-next-line no-await-in-loop
         const messages = await client.fetchAll(uids.slice(i, i + CHUNK).join(','), {
-          uid: true, labels: true, emailId: true, internalDate: true,
+          uid: true, labels: true, emailId: true, internalDate: true, flags: true,
         }, { uid: true });
         messages.forEach((msg) => {
           const emailId = String(msg.emailId);
@@ -96,6 +118,7 @@ async function syncGmailLabels(client, source, ctx, {
           tracked[emailId] = { hash, date: date.toISOString() };
           if (!wanted.has(hash)) wanted.set(hash, new Set());
           labelsFor(mailbox, msg).forEach((label) => wanted.get(hash).add(label));
+          gmailKeywords.set(emailId, keywordText(keywordsFor(msg)));
         });
       }
     } finally {
@@ -114,8 +137,34 @@ async function syncGmailLabels(client, source, ctx, {
   const changes = Array.from(wanted)
     .reduce((sum, [hash, set]) => sum + applyLabels(ctx.labels, hash, prefix, set), 0);
   ctx.labels.save({ now });
+
+  // Keywords: Gmail's state now vs. what the last run saw (the first time:
+  // what the server said when the message was fetched).
+  const keywordChanges = [];
+  let sourceFlags = null;
+  Object.entries(tracked).forEach(([emailId, entry]) => {
+    const before = previous[emailId] && previous[emailId].keywords !== undefined
+      ? previous[emailId].keywords
+      : keywordText((sourceFlags = sourceFlags || loadSourceFlags()).get(entry.hash) || []);
+    const after = gmailKeywords.get(emailId);
+    const diff = keywordDiff(before, after);
+    if (diff.length > 0) keywordChanges.push({ emailId, hash: entry.hash, changes: diff });
+    entry.keywords = before; // eslint-disable-line no-param-reassign
+  });
+  let flagChanges = 0;
+  if (ctx.applyKeywords && keywordChanges.length > 0) {
+    // Returns the hashes it couldn't apply (not in the client yet): those
+    // keep their old state, so the next run tries again.
+    const missed = new Set(ctx.applyKeywords(keywordChanges));
+    keywordChanges.filter((change) => !missed.has(change.hash)).forEach((change) => {
+      tracked[change.emailId].keywords = gmailKeywords.get(change.emailId);
+      flagChanges += change.changes.length;
+    });
+  }
   saveSyncState(source.id, { tracked });
-  return { checked: Object.keys(tracked).length, changes, gone };
+  return {
+    checked: Object.keys(tracked).length, changes, gone, flagChanges,
+  };
 }
 
 module.exports = { syncGmailLabels, hashesByEmailId, syncStatePath };
