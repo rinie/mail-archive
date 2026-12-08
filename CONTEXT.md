@@ -787,6 +787,20 @@ off a half line. If disk space ever matters, start with the snapshot files
 that are rewritten whole (`seen.csv`, `source_flags.csv`): compressing
 those on write has none of the append or recovery problems.
 
+**Remote images in Bulwark: ask, with a whitelist (2026-12-08).** The
+server used to give Bulwark `noThirdPartyTraffic: true`, which hard-blocks
+remote images ("Je organisatie blokkeert inhoud van andere servers") with
+no way to show them. Since #32 that is the config key
+`bulwarkNoThirdPartyTraffic`, default `false`, so Bulwark's own Privacy
+setting "Externe inhoud" applies (Altijd vragen / Altijd blokkeren /
+Altijd toestaan). Gmail shows images without asking because it fetches them
+through Google's image proxy, so the sender never sees your IP or when you
+read the mail. Bulwark has no proxy: the browser fetches each image from
+the sender's server, and a proxy in this server would not help, since it
+runs on the same laptop. The user's choice: keep "Altijd vragen" and
+whitelist the senders whose images should always load ("vertrouwde
+afzenders").
+
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
 3) Thunderbird trimming, tested on copies (original / trimmed / restored);
