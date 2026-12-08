@@ -775,6 +775,18 @@ split for `label_events.csv` follows the mail itself: one log for events
 on recent mail (cut and moved with `recent.mbox`) and a stable one for
 archived mail, which then only grows by the rare status change.
 
+**CSV files stay plain, not `.csv.gz`/`.csv.zst` (2026-12-08).** Most of
+each row is a 64-character hex content hash, which barely compresses, so the
+CSVs would shrink only 2-3x (about 10 MB less per backup). Against that:
+they would no longer open in a text editor (the archive is meant to stay
+readable without special tools); `label_events.csv` is appended every few
+minutes, and thousands of tiny gzip/zstd frames compress badly and need a
+periodic full re-compress, which defeats an append-only log; and recovering
+a torn tail after a crash becomes finding a broken frame instead of cutting
+off a half line. If disk space ever matters, start with the snapshot files
+that are rewritten whole (`seen.csv`, `source_flags.csv`): compressing
+those on write has none of the append or recovery problems.
+
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
 3) Thunderbird trimming, tested on copies (original / trimmed / restored);
