@@ -1,8 +1,11 @@
 @echo off
 rem Backs up the mail archive to a USB drive (or any folder) with robocopy.
 rem
-rem   backup.cmd                 to E:\mail-archive
-rem   backup.cmd F:\mail-archive to another drive or folder
+rem   backup.cmd                       to D:\rinie\mail-archive
+rem   backup.cmd E:\rinie\mail-archive to another drive or folder
+rem
+rem The backup drive holds the backups of several family laptops, each
+rem under its own folder: this laptop's is D:\rinie\.
 rem
 rem Copies archive\ (mirrored), backend\config.js and drafts\. The JMAP
 rem server is stopped while robocopy runs, so a year file or recent.mbox
@@ -18,7 +21,7 @@ setlocal
 set "REPO=%~dp0"
 if "%REPO:~-1%"=="\" set "REPO=%REPO:~0,-1%"
 set "TARGET=%~1"
-if "%TARGET%"=="" set "TARGET=E:\mail-archive"
+if "%TARGET%"=="" set "TARGET=D:\rinie\mail-archive"
 set "LOG=%TARGET%\backup.log"
 set "RC=0"
 

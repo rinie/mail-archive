@@ -135,7 +135,7 @@ Back up `archive\` and `backend\config.js`, with the JMAP server stopped
 in Gmail leaves a mirrored backup at its next run too.
 
 `backup.cmd [target]` does exactly that with robocopy (default target
-`E:\mail-archive`): it checks that the drive is there and the archive isn't
+`D:\rinie\mail-archive`, a folder per laptop on the shared backup drive): it checks that the drive is there and the archive isn't
 empty, stops the server, mirrors `archive\` plus `backend\config.js` and
 `drafts\`, starts the server again (also after a failed copy) and logs to
 `<target>\backup.log`. Exit code 0 means no errors. Passwords are in the system
