@@ -41,6 +41,10 @@ module.exports = {
   // `npm run secret -- set jmap` (or a plain jmapPassword: '...').
   jmapPasswordSecret: 'jmap',
   bulwarkDir: path.join(__dirname, '..', 'bulwark-lite'),
+  // true keeps Bulwark off every outside server, remote images in mail
+  // included (no way to show them). false (default): remote images stay
+  // blocked until you load them for one message or trust the sender.
+  bulwarkNoThirdPartyTraffic: false,
   jmapLogDir: path.join(__dirname, '..'),
   // The JMAP server runs ingest itself every ingestIntervalSeconds (0 = off;
   // DuckDB can't share mail.duckdb with a separate ingest process). A

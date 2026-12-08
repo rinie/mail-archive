@@ -326,7 +326,10 @@ function liteConfig(req) {
     appName: 'Mail archive',
     allowCustomJmapEndpoint: false,
     rememberMeEnabled: false,
-    noThirdPartyTraffic: true,
+    // true hard-blocks remote images in mail (no "show" button). Default
+    // false: Bulwark still blocks them until you load them per message or
+    // trust the sender. Push relays and plugins are not used here anyway.
+    noThirdPartyTraffic: config.bulwarkNoThirdPartyTraffic === true,
     demoMode: false,
   };
 }
