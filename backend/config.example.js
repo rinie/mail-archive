@@ -45,6 +45,9 @@ module.exports = {
   // included (no way to show them). false (default): remote images stay
   // blocked until you load them for one message or trust the sender.
   bulwarkNoThirdPartyTraffic: false,
+  // Length of the text preview under each subject in Bulwark's list: a
+  // first glimpse, cut at a word with "…" (JMAP allows up to 256).
+  previewLength: 60,
   jmapLogDir: path.join(__dirname, '..'),
   // The JMAP server runs ingest itself every ingestIntervalSeconds (0 = off;
   // DuckDB can't share mail.duckdb with a separate ingest process). A

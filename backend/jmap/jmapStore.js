@@ -76,6 +76,18 @@ const MOZ_FLAG_KEYWORDS = [
 const HEADER_PEEK_BYTES = 16384;
 const PARSE_CACHE_SIZE = 64;
 
+// The list preview: a first glimpse of the text, not a paragraph. At most
+// config.previewLength characters (default 60), cut at a word with an
+// ellipsis. JMAP allows up to 256.
+function makePreview(text) {
+  const max = config.previewLength ?? 60;
+  const flat = String(text || '').replace(/\s+/g, ' ').trim();
+  if (flat.length <= max) return flat;
+  const cut = flat.slice(0, max);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
 function keywordsPath() {
   return path.join(config.archiveDir, 'keywords.csv');
 }
@@ -269,7 +281,7 @@ class JmapStore {
       from: addresses(parsed.from),
       to: addresses(parsed.to),
       subject: parsed.subject ?? null,
-      preview: (parsed.text || '').replace(/s+/g, ' ').trim().slice(0, 256),
+      preview: makePreview(parsed.text),
       hasAttachment: attachments.length > 0,
       size: saved.size,
       threadRefs: referencesOf(parsed.inReplyTo, [].concat(parsed.references || []).join(' ')),
@@ -359,7 +371,7 @@ class JmapStore {
           from: parseAddressList(meta.from_addr),
           to: parseAddressList(meta.to_addr),
           subject: meta.subject ?? null,
-          preview: (meta.preview || '').replace(/\s+/g, ' ').trim().slice(0, 256),
+          preview: makePreview(meta.preview),
           hasAttachment: Boolean(meta.has_attachments),
           size: entry.byteLength,
           groupKey: key,
