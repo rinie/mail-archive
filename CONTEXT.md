@@ -762,6 +762,19 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
   year file: hidden), Thunderbird deletes (recent: deleted; 2004 file:
   labelled). The earlier suites and the send test pass.
 
+**Backup cost of the CSV files (2026-12-08): left as they are.** A
+`backup.cmd` run copies about 220 MB: `gmail/recent.mbox` (~200 MB, new
+Gmail mail), `label_events.csv` (~13 MB, appended by the Gmail label sync),
+`sources/gmail/seen.csv` and `source_flags.csv` (a few MB, rewritten each
+fetch) and seven tiny `state.json`/`recent.json` files (rewritten even when
+unchanged). The year files and `catalog.csv` are copied only after the
+monthly move. Partitioning the CSVs would save about 15 MB per run, small
+next to the mbox files and far better than Maildir's per-message block
+waste, so the user decided to leave it. If it is ever done, the natural
+split for `label_events.csv` follows the mail itself: one log for events
+on recent mail (cut and moved with `recent.mbox`) and a stable one for
+archived mail, which then only grows by the rare status change.
+
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
 3) Thunderbird trimming, tested on copies (original / trimmed / restored);
