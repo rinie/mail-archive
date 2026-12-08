@@ -801,6 +801,30 @@ runs on the same laptop. The user's choice: keep "Altijd vragen" and
 whitelist the senders whose images should always load ("vertrouwde
 afzenders").
 
+**Bulwark settings live in the browser, not on the server (2026-12-08).**
+Trusted senders, the external-content choice and every other Bulwark
+setting are kept in the browser's local storage for localhost:8790
+(`settings-storage`). Nothing goes over JMAP. So they exist in one browser
+on one laptop only, are lost when that site's data is cleared, and are not
+in `backup.cmd`'s copy. The "use the address book as trusted senders"
+option needs JMAP Contacts, which this server doesn't offer. For now:
+Instellingen -> Geavanceerd -> "Instellingen exporteren" to a file in
+`archive\` puts them in the backup; "Instellingen importeren" restores them.
+
+Full Bulwark Webmail (the Node.js/Next.js server build) would add settings
+sync across browsers, plus sender favicons, web push and an admin console.
+Not chosen: it is a second long-running server to autostart, update and
+back up (its settings store lives outside `archive\`); favicons are
+third-party traffic; this server already pushes over EventSource; and there
+is one user on one laptop. If sync is ever wanted, the cheaper route is
+probably this server answering Bulwark's own sync calls, which the Lite
+bundle still contains: `GET /api/settings` (headers `x-settings-username`,
+`x-settings-server`, answer `{settings}`) and `POST /api/settings`
+(`{username, serverUrl, settings}`), stored as a JSON file in `archive\`.
+That needs `settingsSyncEnabled: true` in the generated `/config.json`.
+Untested: it is not known whether Lite honours that key, since its README
+lists settings sync as server-only.
+
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
 3) Thunderbird trimming, tested on copies (original / trimmed / restored);
