@@ -19,7 +19,7 @@ Live and in daily use:
   (~45k emails, ~50k copies, 7.6 GB); `npm run archive:verify` is clean.
 - The JMAP server (`backend/jmap/`) serves Bulwark at
   http://localhost:8790/, runs ingest + fetch every 5 minutes, and starts
-  at logon (`npm run autostart`).
+  at logon (`npm run autostart`), restarting itself a minute after any exit.
 - Sending works for KuK only, through Cloud86 SMTP; a real test message
   arrived in Gmail.
 - Backups: `archive\` + `backend\config.js`; passwords are in the system
@@ -824,6 +824,35 @@ bundle still contains: `GET /api/settings` (headers `x-settings-username`,
 That needs `settingsSyncEnabled: true` in the generated `/config.json`.
 Untested: it is not known whether Lite honours that key, since its README
 lists settings sync as server-only.
+
+**List previews: 60 characters of signal (2026-12-09).** JMAP's
+`Email.preview` may be 256 characters; the user wants a heads-up at a
+glance, so `previewLength` defaults to 60, cut at a word with `…`. The
+text is cleaned first (`previewSignal` in `jmapStore.js`): HTML entities
+decoded; invisible padding (zero-width and similar characters newsletters
+use to fill the preview) removed; HTML tags, `data:` images and image file
+names removed; markdown links reduced to their text; bare and bracketed
+URLs removed; newsletter boilerplate removed ("View in browser", "can't see
+this email", "Bekijk online", "Webversie", "Klik hier", "Afmelden",
+"Uitschrijven", "Unsubscribe", "Forwarded message" and the like); leftover
+separators collapsed. Only the first 600 characters are cleaned, unless
+that leaves fewer than 60, so the extra startup cost stays around 1.3 s
+for 45k mails; the index query feeds 2000 characters of body text. Checked
+on the last 60 Gmail messages: all clean. A message whose text part is only
+"use an HTML client" gets an empty preview. PRs #35 and #36.
+
+**The server restarts itself (2026-12-09).** On 2026-12-09 at about 10:54
+the server exited with code 1, wrote nothing to the log first, and stayed
+down: Task Scheduler's RestartCount only applies when the task fails to
+start, not when the program exits later. `start-jmap.cmd` now loops: after
+any exit it appends `[autostart] server exited with code N on <date>
+<time>; restarting in 60 s` to `jmap-server.log` and starts the server
+again. On a normal exit the server also logs `[server] exiting with code
+N`. `npm run autostart -- stop` kills node and its parent cmd, so it still
+ends the loop. Tested by killing node.exe: logged, back up in about a
+minute. If the server can't start at all (port 8790 taken), it retries and
+logs every minute. The cause of the 2026-12-09 exit is unknown; the next
+exit line in the log is the clue. PR #37.
 
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
