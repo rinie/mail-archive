@@ -479,6 +479,11 @@ async function main() {
 }
 
 if (require.main === module) {
+  // Leave a trace in jmap-server.log when the server stops, so an unexpected
+  // exit (start-jmap.cmd restarts it) shows when and with which code.
+  process.on('exit', (code) => {
+    console.error(`[server] exiting with code ${code} at ${new Date().toISOString()}`);
+  });
   main().catch((err) => {
     console.error(err);
     process.exitCode = 1;

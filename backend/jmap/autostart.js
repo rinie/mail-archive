@@ -15,8 +15,10 @@ const { spawnSync } = require('node:child_process');
 // console window hidden and runs start-jmap.cmd (conhost mangles quoted
 // arguments, so the command line has none); output is appended to
 // jmap-server.log in the repo. Needs node on the PATH.
-// No time limit (Task Scheduler stops tasks after 72 h by default), and a
-// crashed server is restarted every minute, up to 10 times.
+// No time limit (Task Scheduler stops tasks after 72 h by default). The
+// task's restart setting only covers a task that fails to start; a server
+// that exits later is restarted after a minute by start-jmap.cmd itself,
+// which logs the exit code and time.
 //
 // Stop-ScheduledTask alone only ends conhost: the cmd and node processes
 // below it keep running (and keep mail.duckdb locked). So stopping also
