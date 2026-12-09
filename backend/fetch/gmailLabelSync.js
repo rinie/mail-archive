@@ -3,6 +3,8 @@ const path = require('node:path');
 const { readCsv } = require('../ingest/csvUtil');
 const { sourceDir } = require('./sourceState');
 const { loadSourceFlags } = require('./arrivals');
+const { recentSources, recentCatalogPath } = require('../ingest/archiveStore');
+const { mainMailboxes } = require('../ingest/labelStore');
 
 // Follows what happens in Gmail to recent mail. Gmail stays the primary
 // client; the archive only reads it. A message's labels are taken when it
@@ -13,9 +15,11 @@ const { loadSourceFlags } = require('./arrivals');
 //
 // Only the source's own labels (gmail/...) follow Gmail; through
 // config.mainMailboxes their top-level twins (Inbox, Sent, Trash, Archive)
-// move with them. A message that disappears from Gmail inside the window
-// (deleted forever, or marked as spam when spam isn't fetched) keeps
-// nothing but <prefix>/Deleted; while it is still in recent.mbox,
+// move with them. Gmail's inbox and Trash verdict also reaches the other
+// recent copies of the same mail (followGmailOnOtherCopies).
+// A message that disappears from Gmail inside the window (deleted forever,
+// or marked as spam when spam isn't fetched) keeps nothing but
+// <prefix>/Deleted; while it is still in recent.mbox,
 // recentMail.js then deletes it from the archive too.
 //
 // Read and starred state ($seen, $flagged) follow Gmail the same way, but
@@ -68,6 +72,61 @@ function applyLabels(labels, hash, prefix, wanted) {
     .filter((label) => labels.remove(hash, label));
   const added = Array.from(wanted).filter((label) => labels.add(hash, label));
   return removed.length + added.length;
+}
+
+// Message-ID -> content hashes of every copy in a recent.mbox (all sources).
+function recentCopiesByMessageId() {
+  const map = new Map();
+  recentSources().forEach((id) => {
+    readCsv(recentCatalogPath(id)).forEach((row) => {
+      if (!row.message_id) return;
+      if (!map.has(row.message_id)) map.set(row.message_id, new Set());
+      map.get(row.message_id).add(row.content_hash);
+    });
+  });
+  return map;
+}
+
+// Gmail is the primary client, so its verdict on a mail's inbox holds for
+// every recent copy of that mail (same Message-ID): the copy xs4all or KuK
+// delivered over POP3 (different bytes, so a different hash), a Thunderbird
+// copy, and the recipient label (xs4all/Inbox) on Gmail's own copy. None of
+// those sources ever takes mail out of an inbox by itself. When Gmail's
+// copy is not in Gmail's inbox, their account inbox labels go, and with them
+// the top-level Inbox (config.mainMailboxes). When Gmail moved it to Trash
+// or deleted it this run, the copies get Trash too; when they just left the
+// inbox otherwise, Archive -- only then, so a copy moved back in Bulwark
+// stays where it was put.
+// `outOfInbox`: Gmail hashes not in Gmail's inbox; `trashedNow`: those that
+// entered Gmail's Trash (or vanished) this run. Returns the label changes.
+function followGmailOnOtherCopies(labels, prefix, outOfInbox, trashedNow) {
+  if (outOfInbox.size === 0) return 0;
+  const inboxLabels = Object.entries(mainMailboxes())
+    .filter(([label, main]) => main === 'Inbox' && !label.startsWith(prefix))
+    .map(([label]) => label);
+  const copies = recentCopiesByMessageId();
+  const messageIdOf = new Map();
+  copies.forEach((hashes, messageId) => hashes.forEach((h) => messageIdOf.set(h, messageId)));
+  let changes = 0;
+  outOfInbox.forEach((hash) => {
+    const messageId = messageIdOf.get(hash);
+    const all = messageId ? copies.get(messageId) : new Set([hash]);
+    all.forEach((copy) => {
+      const left = inboxLabels.filter((label) => labels.remove(copy, label)).length;
+      changes += left;
+      if (copy === hash) return;
+      // Gmail's copy has its own Trash/Archive twin; another copy gets the
+      // same mailbox, but only when Gmail's verdict changes it now.
+      if (trashedNow.has(hash)) {
+        if (labels.add(copy, 'Trash', { twin: false })) changes += 1;
+      } else if (left > 0) {
+        // Just left the inbox: the mailbox Gmail's copy is in now.
+        const box = labels.has(hash, `${prefix}Trash`) ? 'Trash' : 'Archive';
+        if (labels.add(copy, box, { twin: false })) changes += 1;
+      }
+    });
+  });
+  return changes;
 }
 
 const keywordText = (list) => SYNCED_KEYWORDS.filter((k) => list.includes(k)).join(' ');
@@ -135,8 +194,18 @@ async function syncGmailLabels(client, source, ctx, {
     gone += 1;
   });
 
-  const changes = Array.from(wanted)
+  const trash = `${prefix}Trash`;
+  const deleted = `${prefix}Deleted`;
+  const trashedNow = new Set(Array.from(wanted)
+    .filter(([hash, set]) => (set.has(trash) && !ctx.labels.has(hash, trash))
+      || (set.has(deleted) && !ctx.labels.has(hash, deleted)))
+    .map(([hash]) => hash));
+  let changes = Array.from(wanted)
     .reduce((sum, [hash, set]) => sum + applyLabels(ctx.labels, hash, prefix, set), 0);
+  const outOfInbox = new Set(Array.from(wanted)
+    .filter(([, set]) => !set.has(`${prefix}Inbox`))
+    .map(([hash]) => hash));
+  changes += followGmailOnOtherCopies(ctx.labels, prefix, outOfInbox, trashedNow);
   ctx.labels.save({ now });
 
   // Keywords: Gmail's state now vs. what the last run saw (the first time:

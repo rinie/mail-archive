@@ -644,6 +644,21 @@ read-only; its active contacts all moved to Gmail.
   following. Gone from Gmail inside the window (deleted forever, or marked
   as spam) -> only `gmail/Deleted`. Older mail is frozen. 60 days covers
   Gmail's 30-day Trash purge. Nothing is ever written to Gmail.
+- **Gmail's verdict covers every copy** (2026-12-09): mail for xs4all
+  reaches the archive twice, over xs4all POP3 and through Gmail, with
+  different bytes and so two hashes, and POP3 never says it was deleted.
+  A Hackster newsletter deleted in Gmail stayed in Bulwark's Inbox through
+  the POP3 copy and through `xs4all/Inbox`, the recipient label on Gmail's
+  own copy. Now, when Gmail's copy is not in Gmail's inbox, every recent
+  copy with the same Message-ID (any source, Gmail's own included) loses
+  its account inbox labels (`xs4all/Inbox`, `kuk/Inbox`,
+  `thunderbird/Inbox`) and with them Inbox. A copy from another source
+  that just left the inbox goes to the mailbox Gmail's copy is in (Trash
+  or Archive), and to Trash when Gmail trashes or deletes its copy this
+  run. Only at that moment, so a copy moved back in Bulwark stays put.
+  Labels only, recent mail only; KuK mail Gmail also collects follows
+  Gmail too. A dry count before going live: the first run changes 4
+  labels, and only the 2 Hackster copies leave the Inbox.
 - **Read/starred sync** (2026-12-07): in the same window, `$seen` (Seen)
   and `$flagged` (Flagged or the Starred label) follow Gmail. A keyword
   changes only when Gmail's state differs from what the previous run saw
