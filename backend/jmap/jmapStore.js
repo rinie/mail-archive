@@ -76,12 +76,89 @@ const MOZ_FLAG_KEYWORDS = [
 const HEADER_PEEK_BYTES = 16384;
 const PARSE_CACHE_SIZE = 64;
 
-// The list preview: a first glimpse of the text, not a paragraph. At most
-// config.previewLength characters (default 60), cut at a word with an
-// ellipsis. JMAP allows up to 256.
+// Invisible characters newsletters pad their hidden preheader with. The
+// combining grapheme joiner (034f) is meant as a single character here.
+// eslint-disable-next-line no-misleading-character-class
+const INVISIBLE = new RegExp(String.raw`[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e`
+  + String.raw`\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0]`, 'g');
+const ENTITIES = Object.fromEntries([
+  ['nbsp', ' '], ['ensp', ' '], ['emsp', ' '], ['thinsp', ' '], ['amp', '&'], ['lt', '<'],
+  ['gt', '>'], ['quot', '"'], ['apos', "'"], ['zwnj', ''], ['zwj', ''], ['shy', ''],
+  ['lrm', ''], ['rlm', ''], ['hellip', '…'], ['mdash', '—'], ['ndash', '–'], ['lsquo', "'"],
+  ['rsquo', "'"], ['ldquo', '"'], ['rdquo', '"'], ['euro', '€'], ['copy', '©'], ['reg', '®'],
+  ['trade', '™'],
+]);
+// HTML that slipped into a text part, and inline images.
+const HTML_TAG = new RegExp(String.raw`<\/?(?:img|a|div|span|p|br|table|tbody|td|tr|font|b|i|u|`
+  + String.raw`em|strong|style|center)\b[^>]*(?:>|$)`, 'gi');
+const INLINE_IMAGE = new RegExp(String.raw`\[?data:[a-z]+\/[a-z0-9.+-]+;base64,[^\s\]]*\]?`
+  + String.raw`|\[[^\]]*\.(?:png|jpe?g|gif|svg|webp)\]`
+  + String.raw`|[^\s\]]+\.(?:png|jpe?g|gif|svg|webp)\b`, 'gi');
+const URL_TEXT = String.raw`(?:https?:\/\/|mailto:|www\.)`;
+// "View in browser" and friends: words about the mail, not in it.
+const BOILERPLATE = new RegExp([
+  String.raw`(?:if you )?can'?t see this (?:e-?mail|message)(?: properly)?\??`,
+  String.raw`please use an e-?mail client supporting html e-?mail,? or click`,
+  String.raw`e-?mail niet (?:goed )?leesbaar\??`,
+  String.raw`kun je deze e-?mail niet (?:goed )?(?:lezen|zien)\??`,
+  String.raw`(?:or )?(?:please )?(?:click )?(?:on )?this link to view the e-?mail online:?`,
+  String.raw`click here(?: to)?`,
+  String.raw`\\n`,
+  String.raw`bekijk (?:deze|de) e-?mail online`,
+  String.raw`d[ée]sinscrire|d[ée]sabonner`,
+  String.raw`(?:view|read|open) (?:this e-?mail |it )?(?:in|on) (?:your |a )?(?:web ?)?browser`,
+  String.raw`(?:bekijk|lees|open) (?:deze e-?mail |het )?(?:in|online in) `
+    + String.raw`(?:je |uw |de )?(?:web)?browser`,
+  String.raw`in (?:je |uw |de )?browser (?:bekijken|lezen|openen)`,
+  String.raw`webversie(?:\/version web)?`,
+  String.raw`online (?:bekijken|versie)`,
+  String.raw`klik hier`,
+  String.raw`past issues?:?`,
+  String.raw`view online`,
+  String.raw`(?:un)?subscribe:?`,
+  String.raw`uitschrijven(?:\/se d[ée]sabonner|\/se)?`,
+  String.raw`afmelden`,
+  String.raw`-{3,} ?forwarded message ?-{3,}`,
+].join('|').replaceAll(' ', String.raw`\s+`), 'gi'); // any space, nbsp included
+
+// What is left of a mail's text once links and padding are gone.
+function previewSignal(text) {
+  return String(text || '')
+    .replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, name) => {
+      if (name[0] !== '#') return ENTITIES[name.toLowerCase()] ?? m;
+      const hex = name[1].toLowerCase() === 'x';
+      const code = hex ? parseInt(name.slice(2), 16) : Number(name.slice(1));
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : m;
+    })
+    .replace(INVISIBLE, '')
+    .replace(HTML_TAG, ' ')
+    .replace(INLINE_IMAGE, ' ')
+    .replace(new RegExp(String.raw`\[([^\]]*)\]\(\s*${URL_TEXT}[^)]*\)`, 'gi'), '$1')
+    .replace(new RegExp(String.raw`[<[(]\s*${URL_TEXT}[^>\])\s]*\s*[>\])]`, 'gi'), ' ')
+    .replace(new RegExp(String.raw`${URL_TEXT}\S+`, 'gi'), ' ')
+    .replace(/\[(?:image|cid|afbeelding)[^\]]*\]/gi, ' ')
+    .replace(BOILERPLATE, ' ')
+    .replace(/[<[(]\s*[>\])]|""|''|_{2,}/g, ' ')
+    .replace(/(^|\s)_+|_+(?=\s|$)/g, '$1')
+    // Separators and dots left standing alone between removed parts.
+    .replace(/(?<=^|\s)[|:•·‾/.,;\]#-]+(?=\s|$)/g, ' ')
+    .replace(/\s*[|:•·]\s*(?=[|:•·]|$)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s|:•·,;.-]+/, '')
+    .trim();
+}
+
+// The list preview: a first glimpse of the text, not a paragraph. Links,
+// invisible padding and "view in browser" lines are dropped first, then at
+// most config.previewLength characters (default 60) are kept, cut at a word
+// with an ellipsis. JMAP allows up to 256.
 function makePreview(text) {
   const max = config.previewLength ?? 60;
-  const flat = String(text || '').replace(/\s+/g, ' ').trim();
+  // Clean the start first (fast for 45k emails at startup); only when the
+  // links and padding left too little, clean the whole text.
+  const raw = String(text || '');
+  const head = raw.length > 600 ? previewSignal(raw.slice(0, 600)) : null;
+  const flat = head && head.length > max ? head : previewSignal(raw);
   if (flat.length <= max) return flat;
   const cut = flat.slice(0, max);
   const space = cut.lastIndexOf(' ');
@@ -195,7 +272,7 @@ async function loadMetadata(connection, messageIds = null) {
     // eslint-disable-next-line no-await-in-loop
     const reader = await connection.runAndReadAll(
       `SELECT message_id, date_utc, from_addr, to_addr, subject, has_attachments,
-            COALESCE(substr(body_text, 1, 400), regexp_replace(regexp_replace(regexp_replace(
+            COALESCE(substr(body_text, 1, 2000), regexp_replace(regexp_replace(regexp_replace(
               substr(body_html, 1, 20000),
               '(?is)<(style|script|head)\\b.*?</(style|script|head)>', ' ', 'g'),
               '(?is)<(style|script|head)\\b.*$', ' ', 'g'),
