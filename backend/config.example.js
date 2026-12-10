@@ -81,10 +81,15 @@ module.exports = {
     // {
     //   id: 'xs4all', type: 'pop3', host: 'pop.xs4all.nl', port: 995,
     //   user: 'you', passwordSecret: 'xs4all', labelPrefix: 'xs4all',
+    //   // enabled: false skips a source (here: Thunderbird still downloads
+    //   // and deletes xs4all mail, and the archive picks it up from there).
     // },
     // {
     //   id: 'kuk', type: 'pop3', host: '<your Cloud86 POP3 host>', port: 995,
     //   user: 'you@example.nl', passwordSecret: 'kuk', labelPrefix: 'kuk',
+    //   // Delete mail on the server once it is safely in the archive
+    //   // (default false: POP3 mail stays on the server).
+    //   deleteAfterArchive: true,
     //   // Optional: send mail as this address from Bulwark (same login).
     //   identity: { name: 'Your Name', email: 'you@example.nl' },
     //   smtp: { host: '<your SMTP host>', port: 465, secure: true },

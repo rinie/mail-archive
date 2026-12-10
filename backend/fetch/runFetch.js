@@ -81,6 +81,10 @@ async function runFetchers({
           + `, ${sync.flagChanges} read/starred change(s)`
           + `${sync.gone > 0 ? `, ${sync.gone} message(s) gone from Gmail` : ''}`);
       }
+      if (result.deleted > 0) {
+        console.log(`[fetch ${source.id}] deleted ${result.deleted} archived message(s)`
+          + ' on the server');
+      }
       // eslint-disable-next-line no-await-in-loop
       logRecent(source.id, await maintainRecent(ctx));
       if (!quiet || result.fetched > 0) {

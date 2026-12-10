@@ -527,8 +527,9 @@ Bulwark. Steps 1-3 are done:
 - **Fetchers (`backend/fetch/`).** IMAP via `imapflow`; for Gmail only All
   Mail + Trash (+ Spam with `includeSpam`) are downloaded and Gmail's labels
   come with each message (`X-GM-LABELS`), so nothing downloads twice. POP3
-  via a small dependency-free client that has no `DELE`. Both are read-only
-  on the server (EXAMINE + BODY.PEEK; POP3 never deletes). Shared storing
+  via a small dependency-free client. Gmail is read-only on the server
+  (EXAMINE + BODY.PEEK); POP3 deletes only for a source with
+  `deleteAfterArchive` (KuK, since 2026-12-10). Shared storing
   path (`arrivals.js`): mbox entry with mboxrd escaping (byte-exact round
   trip), index, archive append (fsync + hash check + catalog row), labels
   (prefix per source, e.g. `gmail/Work`, `kuk/Inbox`; xs4all uses the top
@@ -741,6 +742,20 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
   the source, and copies in year files stay hidden (`npm run hidden --
   unhide` works for those only). The POP3 accounts follow no deletion
   signal of their own: KuK is deleted in Bulwark, xs4all in Thunderbird.
+- **POP3 delete after archive (2026-12-10).** The user's choice:
+  - xs4all: the archive's own fetch is off (`enabled: false`). Thunderbird
+    downloads xs4all mail and deletes 90% of it at once; the archive picks
+    up what Thunderbird keeps. Cleanup and junk mail have to be sorted out
+    before the Thunderbird route can be turned off. xs4all is never
+    answered.
+  - KuK (answered from Bulwark): `deleteAfterArchive: true`. At the end of
+    each run, every message on the server whose UIDL was fetched and whose
+    content hash is in the archive (catalog or a recent catalog, written
+    with fsync) or in `purged.csv` gets `DELE`. The server removes them at
+    `QUIT`, so a broken connection deletes nothing, and a message that is
+    not safely archived stays. The KuK server held 0 messages when this was
+    switched on, so there was no backlog. Tested with a fake POP3 server:
+    no flag, no DELE; with it, only archived or purged messages.
 - Monthly move: on the first fetch run of a month, mail that arrived before
   the recent period (envelope date: Thunderbird's delivery time, Gmail's
   INTERNALDATE, the POP3 fetch time; `recentDays`, for Gmail
@@ -895,8 +910,8 @@ is not touched until the user says so.
 ```
 Thunderbird mbox files       Gmail (IMAP)       xs4all / KuK (POP3)
         |                         |                     |
-  ingest (read only)              +------ fetch --------+  (never deletes
-        |                                   |               on a server)
+  ingest (read only)              +------ fetch --------+  (deletes only KuK
+        |                                   |               mail, once archived)
         v                                   v
 archive/  <year>.mbox, <source>/<year>.mbox, catalog.csv,
           labels.csv, label_events.csv, keywords.csv, source_flags.csv
@@ -1004,8 +1019,9 @@ are needed); header/MIME/attachment parsing is left to `mailparser`.
   recent mail) and POP3 (`pop3Client.js`, `pop3Source.js`), per-source
   state (`sourceState.js`), secrets in the system password store
   (`secrets.js`),
-  `recipientLabels` (`arrivals.js`). Never deletes or changes anything on a
-  server.
+  `recipientLabels` (`arrivals.js`). Never changes anything on a server;
+  deletes only POP3 mail of a source with `deleteAfterArchive` (KuK) once
+  it is archived.
 - `backend/jmap/`: the JMAP server (RFC 8620/8621: Mailbox, Email, Thread,
   SearchSnippet, Identity, EmailSubmission, blob upload/download), its
   in-memory view of labels and keywords (`jmapStore.js`), drafts
@@ -1022,7 +1038,9 @@ are needed); header/MIME/attachment parsing is left to `mailparser`.
 - `eslint-config-airbnb-extended` as the ESLint config.
 - No positional `ORDER BY` in any generated SQL — always named columns.
 - `cmd`, not PowerShell/bash, for any Windows-side commands in scripts/docs.
-- Never delete mail on a server; never write to the Thunderbird profile.
+- Never delete mail on a server, except KuK POP3 mail once it is archived
+  (`deleteAfterArchive`, the user's choice of 2026-12-10); never write to
+  the Thunderbird profile.
 
 ## File layout
 

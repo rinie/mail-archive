@@ -39,7 +39,7 @@ made, and the bugs found along the way.
 ```
 Thunderbird mbox files    Gmail (IMAP)    POP3 accounts
         |                      |                |
-        | ingest (read only)   | fetch (never deletes on the server)
+        | ingest (read only)   | fetch (deletes only KuK, once archived)
         v                      v                v
 archive/  <year>.mbox, catalog.csv, labels, keywords   <- back this up
         |
