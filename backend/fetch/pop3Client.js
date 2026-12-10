@@ -2,9 +2,11 @@ const net = require('node:net');
 const tls = require('node:tls');
 
 // Minimal POP3 client (RFC 1939) for downloading mail: USER/PASS, UIDL,
-// RETR, QUIT. It has no DELE on purpose -- this project never removes mail
-// from a POP3 server. Byte-exact: responses are handled as Buffers and
-// multi-line responses are dot-unstuffed per RFC 1939 section 3.
+// RETR, DELE, QUIT. DELE is only used for a source with
+// deleteAfterArchive (pop3Source.js); the server removes marked messages
+// only at QUIT, so a broken connection deletes nothing. Byte-exact:
+// responses are handled as Buffers and multi-line responses are
+// dot-unstuffed per RFC 1939 section 3.
 
 const TERMINATOR = Buffer.from('\r\n.\r\n', 'latin1');
 
@@ -121,6 +123,11 @@ class Pop3Client {
 
   async retr(number) {
     return this.command(`RETR ${number}`, { multiline: true });
+  }
+
+  // Marks a message for deletion; the server removes it at QUIT.
+  async dele(number) {
+    return this.command(`DELE ${number}`);
   }
 
   async quit() {

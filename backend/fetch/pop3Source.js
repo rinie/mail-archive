@@ -1,16 +1,42 @@
+const path = require('node:path');
 const { Pop3Client } = require('./pop3Client');
 const { sourcePassword } = require('./secrets');
 const { storeFetched } = require('./arrivals');
-const { loadSeenKeys, appendSeen } = require('./sourceState');
+const { readCsv } = require('../ingest/csvUtil');
+const archiveStore = require('../ingest/archiveStore');
+const { purgedPath } = require('./recentMail');
+const { loadSeenKeys, appendSeen, sourceDir } = require('./sourceState');
 
-// Fetches new mail from a POP3 account into the archive. Mail always stays
-// on the server (the client has no DELE): which messages are new is decided
+// Fetches new mail from a POP3 account into the archive. Mail stays on the
+// server unless the source has deleteAfterArchive: true (KuK, the account
+// that is answered from Bulwark; xs4all is left to Thunderbird). Then every
+// message on the server whose content is safely in the archive (catalog or
+// recent catalog, written with fsync; or deleted for good there, purged.csv)
+// is deleted at the end of the run. Which messages are new is decided
 // by their UIDL, recorded in archive/sources/<id>/seen.csv. The first run
 // downloads everything still on the server (the backfill); a message that
 // Thunderbird already archived from the same account has the same content
 // hash and is only labelled, not stored again.
 
 const BATCH = 50;
+
+// DELE for every server message (from UIDL at the start of the run) whose
+// UIDL was fetched and whose content hash is in the archive or purged.csv.
+// Returns how many were marked; the server deletes them at QUIT.
+async function deleteArchived(client, source, entries) {
+  const hashOf = new Map(readCsv(path.join(sourceDir(source.id), 'seen.csv'))
+    .map((row) => [row.key, row.content_hash]));
+  const safe = new Set(archiveStore.loadCatalogEntries({ withShadowed: true })
+    .map((entry) => entry.contentHash));
+  readCsv(purgedPath()).forEach((row) => safe.add(row.content_hash));
+  const doomed = entries.filter((entry) => safe.has(hashOf.get(entry.uidl)));
+  // eslint-disable-next-line no-restricted-syntax
+  for (const entry of doomed) {
+    // eslint-disable-next-line no-await-in-loop
+    await client.dele(entry.number);
+  }
+  return doomed.length;
+}
 
 async function fetchPop3Source(source, ctx, { budget = Infinity } = {}) {
   const client = new Pop3Client({
@@ -21,10 +47,13 @@ async function fetchPop3Source(source, ctx, { budget = Infinity } = {}) {
   let fetchedCount = 0;
   let archived = 0;
   let caughtUp = true;
+  let deleted = 0;
+  let entries = [];
   await client.connect();
   try {
     await client.login(source.user, sourcePassword(source));
-    const fresh = (await client.uidl()).filter((entry) => !seen.has(entry.uidl));
+    entries = await client.uidl();
+    const fresh = entries.filter((entry) => !seen.has(entry.uidl));
     for (let i = 0; i < fresh.length;) {
       if (fetchedCount >= budget) {
         caughtUp = false;
@@ -51,10 +80,13 @@ async function fetchPop3Source(source, ctx, { budget = Infinity } = {}) {
       archived += result.archived;
       fetchedCount += fetched.length;
     }
+    if (source.deleteAfterArchive === true) deleted = await deleteArchived(client, source, entries);
   } finally {
     await client.quit();
   }
-  return { fetched: fetchedCount, archived, caughtUp };
+  return {
+    fetched: fetchedCount, archived, caughtUp, deleted,
+  };
 }
 
 module.exports = { fetchPop3Source };
