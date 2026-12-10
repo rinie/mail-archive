@@ -869,6 +869,21 @@ minute. If the server can't start at all (port 8790 taken), it retries and
 logs every minute. The cause of the 2026-12-09 exit is unknown; the next
 exit line in the log is the clue. PR #37.
 
+**The restart loop moved into Node (2026-12-10).** On 2026-12-09 at
+18:58, after a laptop restart, Windows sent a Ctrl+C to the hidden
+console. The server exited, and cmd stopped at "Terminate batch job
+(Y/N)?", which nobody can answer: down all night. Now `start-jmap.cmd`
+only runs `superviseJmap.js`, which ignores Ctrl+C and Ctrl+Break, starts
+`jmapServer.js`, logs `[autostart] server exited with code N at <time>`
+(and `Ctrl+C received`, `supervisor started`, a supervisor crash) and
+restarts the server after 60 s. The supervisor writes `jmap-server.log`
+itself: a cmd `>>` redirect locks the file (EBUSY). Tested live with a real
+Ctrl+C sent to the hidden console (GenerateConsoleCtrlEvent): logged,
+server back in a minute; `autostart stop` still ends everything. The
+cause of the Ctrl+C is unknown. Exit code 3221225786 (0xC000013A) means
+ended by Ctrl+C; 1073807364 (0x40010004) means ended by Windows shutdown or
+logoff.
+
 **Order of work.** 1) this record; 2) archive with copy-on-arrival,
 initial import of all 26 years with folders as labels, `tb_changes.csv`;
 3) Thunderbird trimming, tested on copies (original / trimmed / restored);
