@@ -209,14 +209,35 @@ function parseAddressList(text) {
   return list.length > 0 ? list : null;
 }
 
-// Thunderbird's envelope line records delivery time ("From - Sat Dec 05
-// 12:00:00 2026"): the best date for a message whose Date header is
-// missing or unparseable. Epoch if even that fails, so it sorts last.
-function envelopeDate(headerText) {
+// The envelope line's date ("From - Sat Dec 05 12:00:00 2026"), or null.
+// Thunderbird writes it in local time; the archive's own fetchers write
+// the server's arrival time (IMAP INTERNALDATE) in UTC (fetch/mboxWrap.js).
+function envelopeLineDate(headerText, { utc = false } = {}) {
   const firstLine = headerText.split('\n', 1)[0].replace(/\r$/, '');
   const match = /^From \S+ +(.+)$/.exec(firstLine);
-  const date = match ? new Date(match[1].trim()) : null;
-  return date && !Number.isNaN(date.valueOf()) ? date : new Date(0);
+  if (!match) return null;
+  const date = new Date(`${match[1].trim()}${utc ? ' UTC' : ''}`);
+  return Number.isNaN(date.valueOf()) ? null : date;
+}
+
+// Thunderbird's envelope line records delivery time: the best date for a
+// message whose Date header is missing or unparseable. Epoch if even that
+// fails, so it sorts last.
+function envelopeDate(headerText) {
+  return envelopeLineDate(headerText) || new Date(0);
+}
+
+// When the message arrived, for receivedAt (the list's sort order). Mail a
+// fetcher downloaded keeps the server's arrival time: a sender's Date header
+// can be hours off (a mail dated 02:32 that Gmail got at 18:33 sank below
+// mail that came in earlier). Thunderbird mail keeps its Date header: its
+// envelope line is download or copy time, at times months later.
+function receivedDate(entry, headerText, headerDate) {
+  if (entry.source !== 'thunderbird') {
+    const arrival = envelopeLineDate(headerText, { utc: true });
+    if (arrival) return arrival;
+  }
+  return headerDate instanceof Date ? headerDate : envelopeDate(headerText);
 }
 
 // Unfolded raw value of a header in a header block ('' if absent).
@@ -430,7 +451,7 @@ class JmapStore {
         }
 
         const meta = byMessageId.get(entry.messageId) || {};
-        const date = meta.date_utc instanceof Date ? meta.date_utc : envelopeDate(headerText);
+        const date = receivedDate(entry, headerText, meta.date_utc);
 
         const email = {
           id: emailIdFor(entry.contentHash),
