@@ -756,6 +756,16 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
     not safely archived stays. The KuK server held 0 messages when this was
     switched on, so there was no backlog. Tested with a fake POP3 server:
     no flag, no DELE; with it, only archived or purged messages.
+- **Where mail is sorted and deleted (2026-12-13).** The user's rule:
+  while Gmailify works, Gmail is the authority for hot deletes (see
+  "Gmail's verdict covers every copy"). Mail of xs4all or KuK that does
+  not land in Gmail is sorted in Thunderbird when that account is
+  downloaded with delete-after-POP, and in Bulwark when it is left on the
+  server. All three signals already exist (Gmail gone or trashed,
+  Thunderbird deleted and compacted, Bulwark delete forever), so the
+  "xs4all cleanup and junk mail" item needed no new code: xs4all stays
+  sorted in Thunderbird. Junk filtering has to move into the archive only
+  when the Thunderbird route is dropped.
 - Monthly move: on the first fetch run of a month, mail that arrived before
   the recent period (envelope date: Thunderbird's delivery time, Gmail's
   INTERNALDATE, the POP3 fetch time; `recentDays`, for Gmail
