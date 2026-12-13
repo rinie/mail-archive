@@ -456,6 +456,11 @@ async function main() {
         send(res, 404, 'Not implemented', corsHeaders(req));
       } else if (url.pathname === '/config.json') {
         send(res, 200, liteConfig(req), { 'Cache-Control': 'no-store' });
+      } else if (url.pathname === '/api/auth' && req.method === 'POST') {
+        // Bulwark tries Stalwart's token login at every sign-in; a 404 makes
+        // it report "endpoint_missing" and use Basic auth instead, which is
+        // what this server wants. Expected, so not logged.
+        send(res, 404, { type: 'about:blank', status: 404 });
       } else if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/')) {
         // Stalwart's token login endpoints: absent here, so Lite falls
         // back to Basic auth. Logged to see whether it tries them.
