@@ -51,9 +51,8 @@ matter for the parser:
 
 ### Resolved open decisions
 
-- **Mbox source paths**: the Thunderbird POP3 account is `pop.xs4all.nl`,
-  profile `y8cfewr6.slt`, root
-  `%APPDATA%\Thunderbird\Profiles\y8cfewr6.slt\Mail\pop.xs4all.nl`. It is a
+- **Mbox source paths**: the Thunderbird POP3 account is `pop.xs4all.nl`, root
+  `%APPDATA%\Thunderbird\Profiles\<profile>\Mail\pop.xs4all.nl`. It is a
   nested folder tree (`<name>.sbd` subfolders), so `discoverMboxFiles.js`
   walks it recursively. The profile's `ImapMail/imap.googlemail.com` is
   unused; Gmail is fetched directly instead.
@@ -82,9 +81,8 @@ space via NTFS cluster rounding and are slow to back up regardless of total
 bytes (the "node_modules problem").
 
 **Full design**: worked out via a dedicated planning session (including a
-Plan-subagent stress-test against the live profile) — see
-`C:\Users\Sandra\.claude\plans\curried-greeting-spindle.md` for the complete
-plan with all reasoning. Summary of the decisions:
+Plan-subagent stress-test against the live profile). Summary of the
+decisions:
 
 - **Attachment blob store removed.** `attachmentStore.js`/`attachments/`/
   `attachments.blob_path` go away entirely. Attachments stay embedded in the
@@ -516,7 +514,7 @@ labels without overwriting each other, and the history is kept.
   stopped.
 
 **New situation (2026-12-05): Gmail stops fetching other accounts.** Gmail
-was the real mail client: it pulled xs4all and Cloud86 (krachtuitkwetsbaarheid.nl)
+was the real mail client: it pulled xs4all and Cloud86 (the KuK domain)
 over POP3, and Thunderbird was only a backup of xs4all. Google is ending
 Gmailify / "check mail from other accounts", so this project takes over the
 fetching and Bulwark becomes the primary client. No phone access needed.
@@ -595,7 +593,7 @@ in the archive. The `attachmentsDir` setting and
 **Sending (KuK only, via Cloud86).** A source with `identity` and `smtp`
 in the config can send (`backend/jmap/submission.js`); only KuK has them,
 so Bulwark offers one sender address. SMTP login is the source's own user
-and stored password (Cloud86: `krachtuitkwetsbaarheid.nl`, port 465, SSL).
+and stored password (Cloud86: the KuK domain, port 465, SSL).
 - Drafts are NOT archived: Bulwark autosaves a new version every few
   seconds and discards the old one, and the archive never forgets. They live
   in `drafts/` (`draftStore.js`, one `.eml` + `.json` each, plus

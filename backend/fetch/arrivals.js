@@ -37,7 +37,7 @@ function loadSourceFlags() {
 }
 
 // Recipient rules from config.recipientLabels, e.g.
-//   [{ address: 'krachtuitkwetsbaarheid.nl', label: 'kuk/Inbox' }]
+//   [{ address: 'kuk.example', label: 'kuk/Inbox' }]
 // so mail for an address gets that label whichever source fetched it.
 const RECIPIENT_HEADERS = 'To|Cc|Delivered-To|X-Original-To|Envelope-To|X-Envelope-To';
 const RECIPIENT_HEADER_RE = new RegExp(
