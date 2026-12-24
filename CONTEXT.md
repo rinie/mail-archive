@@ -818,7 +818,8 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
     Inbox, unread, with the `kuk` label, on their original date. The first
     one was followed back into the archive: Gmail's copy has other bytes
     and so its own hash, and Bulwark shows the two copies as one mail. The
-    spam filter has not been seen at work: none of the ten was junk.
+    first automatic run imported 24 xs4all mails: 23 in the Inbox, 1 in
+    Spam (a stranger's "hoping to connect"), so the spam filter works.
   - Mail Gmail puts in Spam stays in Bulwark's Inbox: the archive does not
     fetch Gmail's Spam. Gmail's answer to an import holds no labels, so the
     `gmail_labels` column in `gmail_import.csv` stays empty and the log
