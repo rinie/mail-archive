@@ -18,7 +18,7 @@ const { sourcePassword } = require('./secrets');
 // - it came in through a source in config.gmailImport.labels: a POP3 account
 //   (its seen.csv) or 'thunderbird' (which downloads xs4all when it is open;
 //   not from its Sent, Drafts, Templates, Junk or Trash); and it was
-// delivered on or after config.gmailImport.since (top Received header;
+//   delivered on or after config.gmailImport.since (top Received header;
 //   so switching on never pushes old mail into Gmail);
 // - it was delivered at least config.gmailImport.minAgeHours ago, which gives
 //   Gmailify the time to bring it to Gmail first;
