@@ -527,7 +527,8 @@ Bulwark. Steps 1-3 are done:
   come with each message (`X-GM-LABELS`), so nothing downloads twice. POP3
   via a small dependency-free client. Gmail is read-only on the server
   (EXAMINE + BODY.PEEK); POP3 deletes only for a source with
-  `deleteAfterArchive` (KuK, since 2026-12-10). Shared storing
+  `deleteAfterArchive` (KuK, off again since 2026-12-24 until Gmailify
+  stops). Shared storing
   path (`arrivals.js`): mbox entry with mboxrd escaping (byte-exact round
   trip), index, archive append (fsync + hash check + catalog row), labels
   (prefix per source, e.g. `gmail/Work`, `kuk/Inbox`; xs4all uses the top
@@ -746,7 +747,8 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
     up what Thunderbird keeps. Cleanup and junk mail have to be sorted out
     before the Thunderbird route can be turned off. xs4all is never
     answered.
-  - KuK (answered from Bulwark): `deleteAfterArchive: true`. At the end of
+  - KuK (answered from Bulwark): `deleteAfterArchive: true` (off again
+    since 2026-12-24, see "When Gmailify stops"). At the end of
     each run, every message on the server whose UIDL was fetched and whose
     content hash is in the archive (catalog or a recent catalog, written
     with fsync) or in `purged.csv` gets `DELE`. The server removes them at
@@ -765,8 +767,8 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
   sorted in Thunderbird. Junk filtering has to move into the archive only
   when the Thunderbird route is dropped.
 - **When Gmailify stops: the archive puts KuK and xs4all mail into Gmail
-  (planned 2026-12-23, built 2026-12-24, switched off).** The user's choice, so Gmail stays the
-  inbox and the authority for deletes. The archive fetches KuK and xs4all
+  (planned 2026-12-23, built 2026-12-24, switched off).** The user's
+  choice, so Gmail stays the inbox and the authority for deletes. The archive fetches KuK and xs4all
   over POP3 as now (xs4all fetch turned back on) and, once a message is
   safely archived, imports it into Gmail with the Gmail API
   (`users.messages.import`): original bytes and headers, a `kuk` or
@@ -776,8 +778,9 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
   Gmail's copy comes back through the Gmail fetch as a second copy, as it
   does with Gmailify today, so the recipient labels and "Gmail's verdict
   covers every copy" work unchanged. Needs a Google OAuth client with the
-  `gmail.insert` scope, plus `gmail.labels` to create the labels; this is the one exception to "the archive never
-  writes to Gmail" (it adds mail, it never deletes). Rejected: IMAP APPEND
+  `gmail.insert` scope, plus `gmail.labels` to create the labels; this is
+  the one exception to "the archive never writes to Gmail" (it adds mail,
+  it never deletes). Rejected: IMAP APPEND
   with the existing login (skips most of Gmail's spam scanning) and
   forwarding by mail (can break the senders' SPF/DMARC, so Gmail may mark
   it spam or reject it; Google does suggest forwarding at the provider,
@@ -793,14 +796,27 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
     logs an error on every fetch run until `npm run gmail:login` is run
     again. Mail stays in the archive meanwhile and is imported afterwards.
   - Built as `gmailImport.js` and `gmailAuth.js`; `config.gmailImport`
-    (`enabled`, `since`, `labels`). Not documented by Google, so to test
-    with one real message first (`npm run gmail:import -- --message <id>`):
-    whether INBOX/UNREAD and the spam filter behave as expected together.
+    (`enabled`, `since`, `labels`). `npm run gmail:import` lists what would
+    be imported; `-- --message <id>` imports one, also while switched off.
+  - Tested on the real Gmail (2026-12-24) with ten KuK mails: all in the
+    Inbox, unread, with the `kuk` label, on their original date. The first
+    one was followed back into the archive: Gmail's copy has other bytes
+    and so its own hash, and Bulwark shows the two copies as one mail. The
+    spam filter has not been seen at work: none of the ten was junk.
   - Mail Gmail puts in Spam stays in Bulwark's Inbox: the archive does not
-    fetch Gmail's Spam. `gmail_import.csv` logs the labels Gmail answered.
-  - Found on 2026-12-24: with `deleteAfterArchive` on, the archive takes
-    KuK mail off the server before Gmailify collects it. Since 2026-12-10
-    ten KuK mails reached only the archive, not Gmail.
+    fetch Gmail's Spam. Gmail's answer to an import holds no labels, so the
+    `gmail_labels` column in `gmail_import.csv` stays empty and the log
+    can't show what went to Spam.
+  - An imported mail deleted for good in Gmail: Gmail's copy is purged, the
+    archive's own POP3 copy only moves to Trash.
+  - `deleteAfterArchive` and Gmailify don't go together: the archive took
+    KuK mail off the server before Gmailify collected it, so from
+    2026-12-10 to 2026-12-21 ten KuK mails reached only the archive. They
+    are the ten imported above. The delete is off since 2026-12-24.
+  - To do when Gmailify stops: `gmailImport.enabled: true` and KuK
+    `deleteAfterArchive: true`, then restart the server. For xs4all: turn
+    its fetch back on and stop Thunderbird from downloading it. Not before:
+    Gmailify and the import could then both deliver the same mail.
 - Monthly move: on the first fetch run of a month, mail that arrived before
   the recent period (envelope date: Thunderbird's delivery time, Gmail's
   INTERNALDATE, the POP3 fetch time; `recentDays`, for Gmail
