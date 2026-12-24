@@ -105,7 +105,8 @@ module.exports = {
     enabled: false,
     since: '2027-01-01',
     minAgeHours: 6,
-    labels: { kuk: 'kuk', xs4all: 'xs4all' },
+    // thunderbird: what Thunderbird downloaded and you kept there.
+    labels: { kuk: 'kuk', xs4all: 'xs4all', thunderbird: 'xs4all' },
   },
   // Mail for these addresses also gets this label, whichever source fetched
   // it (e.g. mail Gmail collected for another address).

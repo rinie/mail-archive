@@ -810,8 +810,10 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
     the server. Gmail had received no xs4all mail since 2026-12-10 or
     earlier, and Thunderbird had not been opened since that day, so 26
     mails were only on the xs4all server. Thunderbird still downloads and
-    deletes them when it is opened; what the archive fetched before that
-    still goes to Gmail.
+    deletes them when it is opened (it did so minutes later), so what it
+    downloaded is imported too (`thunderbird: 'xs4all'`): received mail
+    still in a Thunderbird folder after 6 hours. Mail deleted in
+    Thunderbird before that never goes to Gmail.
   - Tested on the real Gmail (2026-12-24) with ten KuK mails: all in the
     Inbox, unread, with the `kuk` label, on their original date. The first
     one was followed back into the archive: Gmail's copy has other bytes

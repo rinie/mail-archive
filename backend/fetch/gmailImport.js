@@ -4,7 +4,7 @@ const { ImapFlow } = require('imapflow');
 const config = require('../configLoader');
 const archiveStore = require('../ingest/archiveStore');
 const labelStore = require('../ingest/labelStore');
-const { unwrapEnvelope } = require('../ingest/mboxParser');
+const { unwrapEnvelope, MOZILLA_STATE_HEADER_RE } = require('../ingest/mboxParser');
 const { readCsv, appendCsvRows } = require('../ingest/csvUtil');
 const { sourceDir } = require('./sourceState');
 const { accessToken } = require('./gmailAuth');
@@ -15,17 +15,21 @@ const { sourcePassword } = require('./secrets');
 // adds mail and labels to Gmail; it never changes or deletes any.
 //
 // Runs after the fetchers. A message is imported when all of these hold:
-// - a source in config.gmailImport.labels fetched it (its seen.csv), and it
-//   was delivered on or after config.gmailImport.since (top Received header;
+// - it came in through a source in config.gmailImport.labels: a POP3 account
+//   (its seen.csv) or 'thunderbird' (which downloads xs4all when it is open;
+//   not from its Sent, Drafts, Templates, Junk or Trash); and it was
+// delivered on or after config.gmailImport.since (top Received header;
 //   so switching on never pushes old mail into Gmail);
 // - it was delivered at least config.gmailImport.minAgeHours ago, which gives
 //   Gmailify the time to bring it to Gmail first;
-// - it is in the archive, and not in Trash or deleted for good there;
+// - it is in the archive, not in Trash or deleted for good there, and not
+//   deleted in Thunderbird;
 // - the archive has no Gmail copy of it (content hash or Message-ID), and
 //   neither has Gmail itself, Spam and Trash included (looked up over IMAP,
 //   read-only, right before the import; logged as `present`);
 // - archive/gmail_import.csv doesn't have it (content hash or Message-ID).
-// users.messages.import keeps the message as it is and runs Gmail's spam
+// users.messages.import keeps the message as it is (minus the state headers
+// Thunderbird adds to its own copies) and runs Gmail's spam
 // filter (without an SPF check). Gmail's copy then comes back through the
 // Gmail fetch like any other mail.
 //
@@ -46,6 +50,10 @@ const COLUMNS = [
 const DEFAULT_PER_RUN = 100;
 const REJECTED = new Set([400, 413]);
 const HOUR_MS = 60 * 60 * 1000;
+const THUNDERBIRD = 'thunderbird';
+const NOT_RECEIVED = new Set([
+  'Sent', 'Drafts', 'Templates', 'Unsent Messages', 'Junk', 'Trash',
+]);
 
 function logPath() {
   return path.join(config.archiveDir, 'gmail_import.csv');
@@ -75,11 +83,34 @@ function deliveredAt(rfc822, fallback) {
 }
 
 function readMessage(entry) {
-  return unwrapEnvelope(archiveStore.readRange(
+  const rfc822 = unwrapEnvelope(archiveStore.readRange(
     archiveStore.archiveFilePath(entry.archiveFile),
     entry.byteOffset,
     entry.byteLength,
   ));
+  if (entry.source !== THUNDERBIRD) return rfc822;
+  const text = rfc822.toString('latin1');
+  const end = text.search(/\n\r?\n/) + 1;
+  const headers = text.slice(0, end).replace(MOZILLA_STATE_HEADER_RE, '');
+  return Buffer.from(headers + text.slice(end), 'latin1');
+}
+
+// What came in through a source: [{ hash, arrived }].
+function arrivalsOf(source, entries) {
+  if (source === THUNDERBIRD) {
+    return entries.filter((entry) => entry.source === THUNDERBIRD)
+      .map((entry) => ({ hash: entry.contentHash, arrived: entry.firstSeenUtc }));
+  }
+  return readCsv(path.join(sourceDir(source), 'seen.csv'))
+    .map((row) => ({ hash: row.content_hash, arrived: row.fetched_at }));
+}
+
+// True if the message is in no Thunderbird folder that counts as received
+// mail (deleted there, or never there).
+function notInThunderbird(labels, hash) {
+  const prefix = `${config.thunderbirdLabelPrefix ?? THUNDERBIRD}/`;
+  return !labels.labelsOf(hash).some((label) => label.startsWith(prefix)
+    && !NOT_RECEIVED.has(label.slice(prefix.length)));
 }
 
 // The messages to import, oldest fetch first: [{ entry, source, label }].
@@ -99,15 +130,17 @@ function pendingImports({ labels: labelFor, since, minAgeHours = 0 }, { now = ne
     readCsv(path.join(sourceDir(id), 'seen.csv')).forEach((row) => done.add(row.content_hash));
   });
   const labels = labelStore.loadLabels();
+  const tbInbox = `${config.thunderbirdLabelPrefix ?? THUNDERBIRD}/Inbox`;
   const pending = [];
   Object.entries(labelFor).forEach(([source, label]) => {
-    readCsv(path.join(sourceDir(source), 'seen.csv')).forEach((row) => {
-      const hash = row.content_hash;
+    arrivalsOf(source, entries).forEach(({ hash, arrived }) => {
       const entry = byHash.get(hash);
       if (!entry || done.has(hash) || inGmail.has(entry.messageId)) return;
-      if (new Date(row.fetched_at) < since) return;
+      if (new Date(arrived) < since) return;
       if (labels.has(hash, 'Trash') || labels.has(hash, labelStore.HIDDEN_LABEL)) return;
-      const delivered = deliveredAt(readMessage(entry), row.fetched_at);
+      if ((source === THUNDERBIRD || labels.everHad(hash, tbInbox))
+        && notInThunderbird(labels, hash)) return;
+      const delivered = deliveredAt(readMessage(entry), arrived);
       if (delivered < since || delivered > newest) return;
       done.add(hash);
       inGmail.add(entry.messageId); // the same mail through both accounts: once
