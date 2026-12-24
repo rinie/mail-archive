@@ -196,5 +196,5 @@ async function parseMboxMessage({ mboxFile, offset, raw }) {
 }
 
 module.exports = {
-  splitMboxMessages, unwrapEnvelope, contentHash, parseMboxMessage,
+  splitMboxMessages, unwrapEnvelope, contentHash, parseMboxMessage, MOZILLA_STATE_HEADER_RE,
 };

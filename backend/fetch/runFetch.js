@@ -108,9 +108,9 @@ async function runFetchers({
   if (!only && totals.errors === 0) {
     try {
       const result = await runGmailImport();
-      if (result && (result.imported > 0 || result.rejected > 0)) {
+      if (result && (result.imported + result.rejected + result.present > 0)) {
         console.log(`[gmail import] ${result.imported} imported into Gmail`
-          + `, ${result.rejected} rejected`);
+          + `, ${result.rejected} rejected, ${result.present} already there`);
       }
     } catch (err) {
       totals.errors += 1;

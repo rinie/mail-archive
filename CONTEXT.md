@@ -742,13 +742,15 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
   unhide` works for those only). The POP3 accounts follow no deletion
   signal of their own: KuK is deleted in Bulwark, xs4all in Thunderbird.
 - **POP3 delete after archive (2026-12-10).** The user's choice:
-  - xs4all: the archive's own fetch is off (`enabled: false`). Thunderbird
+  - xs4all: the archive's own fetch is off (`enabled: false`; on again
+    since 2026-12-24, without deleting). Thunderbird
     downloads xs4all mail and deletes 90% of it at once; the archive picks
     up what Thunderbird keeps. Cleanup and junk mail have to be sorted out
     before the Thunderbird route can be turned off. xs4all is never
     answered.
   - KuK (answered from Bulwark): `deleteAfterArchive: true` (off again
-    since 2026-12-24, see "When Gmailify stops"). At the end of
+    since 2026-12-24, see "The archive puts KuK and xs4all mail into
+    Gmail"). At the end of
     each run, every message on the server whose UIDL was fetched and whose
     content hash is in the archive (catalog or a recent catalog, written
     with fsync) or in `purged.csv` gets `DELE`. The server removes them at
@@ -766,8 +768,8 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
   "xs4all cleanup and junk mail" item needed no new code: xs4all stays
   sorted in Thunderbird. Junk filtering has to move into the archive only
   when the Thunderbird route is dropped.
-- **When Gmailify stops: the archive puts KuK and xs4all mail into Gmail
-  (planned 2026-12-23, built 2026-12-24, switched off).** The user's
+- **The archive puts KuK and xs4all mail into Gmail (planned 2026-12-23,
+  built and switched on 2026-12-24).** The user's
   choice, so Gmail stays the inbox and the authority for deletes. The archive fetches KuK and xs4all
   over POP3 as now (xs4all fetch turned back on) and, once a message is
   safely archived, imports it into Gmail with the Gmail API
@@ -798,11 +800,26 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
   - Built as `gmailImport.js` and `gmailAuth.js`; `config.gmailImport`
     (`enabled`, `since`, `labels`). `npm run gmail:import` lists what would
     be imported; `-- --message <id>` imports one, also while switched off.
+  - Switched on before Gmailify stops, as a backup (user, 2026-12-24):
+    `minAgeHours: 6` imports a mail only when it is 6 hours old and still
+    not in Gmail, so Gmailify gets it first when it works. Right before an
+    import the archive looks the Message-ID up in Gmail over IMAP
+    (read-only; All Mail, Spam and Trash), so mail Gmailify put in Spam is
+    not delivered twice; it is logged as `present`.
+  - xs4all: its own fetch is on again since 2026-12-24, without deleting on
+    the server. Gmail had received no xs4all mail since 2026-12-10 or
+    earlier, and Thunderbird had not been opened since that day, so 26
+    mails were only on the xs4all server. Thunderbird still downloads and
+    deletes them when it is opened (it did so minutes later), so what it
+    downloaded is imported too (`thunderbird: 'xs4all'`): received mail
+    still in a Thunderbird folder after 6 hours. Mail deleted in
+    Thunderbird before that never goes to Gmail.
   - Tested on the real Gmail (2026-12-24) with ten KuK mails: all in the
     Inbox, unread, with the `kuk` label, on their original date. The first
     one was followed back into the archive: Gmail's copy has other bytes
     and so its own hash, and Bulwark shows the two copies as one mail. The
-    spam filter has not been seen at work: none of the ten was junk.
+    first automatic run imported 24 xs4all mails: 23 in the Inbox, 1 in
+    Spam (a stranger's "hoping to connect"), so the spam filter works.
   - Mail Gmail puts in Spam stays in Bulwark's Inbox: the archive does not
     fetch Gmail's Spam. Gmail's answer to an import holds no labels, so the
     `gmail_labels` column in `gmail_import.csv` stays empty and the log
@@ -813,10 +830,9 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
     KuK mail off the server before Gmailify collected it, so from
     2026-12-10 to 2026-12-21 ten KuK mails reached only the archive. They
     are the ten imported above. The delete is off since 2026-12-24.
-  - To do when Gmailify stops: `gmailImport.enabled: true` and KuK
-    `deleteAfterArchive: true`, then restart the server. For xs4all: turn
-    its fetch back on and stop Thunderbird from downloading it. Not before:
-    Gmailify and the import could then both deliver the same mail.
+  - To do when Gmailify stops: `minAgeHours: 0` and KuK
+    `deleteAfterArchive: true`, then restart the server, and stop
+    Thunderbird from downloading xs4all.
 - Monthly move: on the first fetch run of a month, mail that arrived before
   the recent period (envelope date: Thunderbird's delivery time, Gmail's
   INTERNALDATE, the POP3 fetch time; `recentDays`, for Gmail
