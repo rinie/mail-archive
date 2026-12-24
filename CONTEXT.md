@@ -820,6 +820,14 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
     and so its own hash, and Bulwark shows the two copies as one mail. The
     first automatic run imported 24 xs4all mails: 23 in the Inbox, 1 in
     Spam (a stranger's "hoping to connect"), so the spam filter works.
+  - Labels in Gmail (user, 2026-12-24): the live config uses the labels
+    Gmailify made, whose names are the full KuK and xs4all addresses, so
+    imported mail joins the older mail there. The short `kuk` and
+    `xs4all` labels of the first imports are gone from Gmail; the ten KuK
+    and 24 xs4all mails above were imported with those. A name in
+    `gmailImport.labels` must match Gmail's exactly: the import creates a
+    label it can't find. It can't relabel mail that is already in Gmail
+    (no scope for that), so that is done by hand in Gmail.
   - Mail Gmail puts in Spam stays in Bulwark's Inbox: the archive does not
     fetch Gmail's Spam. Gmail's answer to an import holds no labels, so the
     `gmail_labels` column in `gmail_import.csv` stays empty and the log
