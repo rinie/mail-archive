@@ -4,6 +4,9 @@
   "private": true,
   "description": "Personal mail archive: Thunderbird, Gmail and POP3 mail in year mbox files, indexed in DuckDB, read and sent with Bulwark over JMAP.",
   "type": "commonjs",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "ingest": "node backend/ingest/runIngest.js",
     "archive:init": "node backend/ingest/archiveInit.js",
@@ -13,6 +16,8 @@
     "jmap": "node backend/jmap/jmapServer.js",
     "hidden": "node backend/ingest/hiddenMail.js",
     "fetch": "node backend/fetch/runFetch.js",
+    "gmail:login": "node backend/fetch/gmailAuth.js",
+    "gmail:import": "node backend/fetch/gmailImport.js",
     "secret": "node backend/fetch/secrets.js",
     "autostart": "node backend/jmap/autostart.js"
   },

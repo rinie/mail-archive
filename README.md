@@ -123,6 +123,8 @@ Without autostart: `npm run jmap`.
 | `npm run archive:verify` | check every archived message against the catalog |
 | `npm run index:rebuild` | build a new index from the archive; `-- --replace` swaps it in (server stopped) |
 | `npm run hidden -- list` | mail hidden by emptying Trash; `unhide <id>` brings it back |
+| `npm run gmail:login -- <credentials.json>` | Google login for the Gmail import (off by default, `gmailImport` in the config) |
+| `npm run gmail:import` | list the POP3 mail that would go into Gmail; `-- --message <id>` imports one |
 | `npm run secret -- set <name>` | store a password (also `check` / `delete <name>`, and `migrate` for old DPAPI files) |
 | `npm run lint` | ESLint |
 

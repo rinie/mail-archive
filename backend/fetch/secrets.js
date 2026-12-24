@@ -136,10 +136,14 @@ function readHidden(prompt) {
   });
 }
 
+function setSecret(name, value) {
+  entry(name).setPassword(value);
+}
+
 async function setSecretInteractively(name) {
   const password = await readHidden(`Password for ${name}: `);
   if (!password) throw new Error('Empty password; nothing stored');
-  entry(name).setPassword(password);
+  setSecret(name, password);
   console.log(`Stored "${name}" in the system password store (service "${service()}").`);
 }
 
@@ -193,5 +197,5 @@ if (require.main === module) {
 }
 
 module.exports = {
-  getSecret, sourcePassword, jmapPassword, dpapiPath,
+  getSecret, setSecret, sourcePassword, jmapPassword, dpapiPath,
 };

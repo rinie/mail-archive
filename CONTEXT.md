@@ -765,25 +765,42 @@ readers (JMAP view, rebuild, verify, hidden mail) see one catalog.
   sorted in Thunderbird. Junk filtering has to move into the archive only
   when the Thunderbird route is dropped.
 - **When Gmailify stops: the archive puts KuK and xs4all mail into Gmail
-  (planned 2026-12-23, not built).** The user's choice, so Gmail stays the
+  (planned 2026-12-23, built 2026-12-24, switched off).** The user's choice, so Gmail stays the
   inbox and the authority for deletes. The archive fetches KuK and xs4all
   over POP3 as now (xs4all fetch turned back on) and, once a message is
   safely archived, imports it into Gmail with the Gmail API
   (`users.messages.import`): original bytes and headers, a `kuk` or
   `xs4all` label, and Gmail's spam filter applied (not `neverMarkSpam`),
-  which takes care of xs4all junk mail and lets the Thunderbird route go.
+  which should take care of most xs4all junk mail and let the Thunderbird
+  route go. The import does no SPF check, so some spoofed spam may pass.
   Gmail's copy comes back through the Gmail fetch as a second copy, as it
   does with Gmailify today, so the recipient labels and "Gmail's verdict
   covers every copy" work unchanged. Needs a Google OAuth client with the
-  `gmail.insert` scope; this is the one exception to "the archive never
+  `gmail.insert` scope, plus `gmail.labels` to create the labels; this is the one exception to "the archive never
   writes to Gmail" (it adds mail, it never deletes). Rejected: IMAP APPEND
-  with the existing login (Gmail does not spam-filter appended mail) and
-  forwarding by mail, at the provider or from the archive (breaks the
-  senders' SPF/DMARC, so Gmail marks it spam or rejects it). Known cost:
+  with the existing login (skips most of Gmail's spam scanning) and
+  forwarding by mail (can break the senders' SPF/DMARC, so Gmail may mark
+  it spam or reject it; Google does suggest forwarding at the provider,
+  which also works with the laptop off, so it is the fallback). Known cost:
   mail reaches Gmail only while the laptop is on (fetch every 5 minutes),
   where Gmailify ran at Google all the time. Replying as KuK from Gmail
   uses Gmail's "Send mail as" over Cloud86 SMTP, which is separate from
-  Gmailify; check that it still works when the time comes.
+  Gmailify; Google's help page names no end date for it.
+  - Checked in Google's documentation (2026-12-24): existing users can use
+    Gmailify "until January 2027"; checking other accounts over POP ends
+    too. A Google login expires after 7 days while the Google project is in
+    "Testing" status, and after a Gmail password change; the import then
+    logs an error on every fetch run until `npm run gmail:login` is run
+    again. Mail stays in the archive meanwhile and is imported afterwards.
+  - Built as `gmailImport.js` and `gmailAuth.js`; `config.gmailImport`
+    (`enabled`, `since`, `labels`). Not documented by Google, so to test
+    with one real message first (`npm run gmail:import -- --message <id>`):
+    whether INBOX/UNREAD and the spam filter behave as expected together.
+  - Mail Gmail puts in Spam stays in Bulwark's Inbox: the archive does not
+    fetch Gmail's Spam. `gmail_import.csv` logs the labels Gmail answered.
+  - Found on 2026-12-24: with `deleteAfterArchive` on, the archive takes
+    KuK mail off the server before Gmailify collects it. Since 2026-12-10
+    ten KuK mails reached only the archive, not Gmail.
 - Monthly move: on the first fetch run of a month, mail that arrived before
   the recent period (envelope date: Thunderbird's delivery time, Gmail's
   INTERNALDATE, the POP3 fetch time; `recentDays`, for Gmail
