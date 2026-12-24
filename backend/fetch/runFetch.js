@@ -6,6 +6,7 @@ const { loadState, saveState } = require('./sourceState');
 const { fetchImapSource } = require('./imapSource');
 const { fetchPop3Source } = require('./pop3Source');
 const { maintainRecent, thunderbirdSource } = require('./recentMail');
+const { runGmailImport } = require('./gmailImport');
 
 // Runs the configured fetch sources (config.sources): POP3 and IMAP
 // accounts whose mail this project downloads itself, next to what ingest
@@ -100,6 +101,20 @@ async function runFetchers({
       // Gmail's "Application-specific password required") is in responseText.
       const reason = err.responseText ? ` (server: ${err.responseText})` : '';
       console.error(`[fetch ${source.id}] failed: ${err.message}${reason}`);
+    }
+  }
+  // KuK/xs4all mail into Gmail (config.gmailImport; off by default). Only
+  // when every fetch worked: it must know what Gmail already has.
+  if (!only && totals.errors === 0) {
+    try {
+      const result = await runGmailImport();
+      if (result && (result.imported > 0 || result.rejected > 0)) {
+        console.log(`[gmail import] ${result.imported} imported into Gmail`
+          + `, ${result.rejected} rejected`);
+      }
+    } catch (err) {
+      totals.errors += 1;
+      console.error(`[gmail import] failed: ${err.message}`);
     }
   }
   // Thunderbird's recent mail (ingest puts it in thunderbird/recent.mbox).
