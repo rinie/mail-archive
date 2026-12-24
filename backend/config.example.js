@@ -96,13 +96,15 @@ module.exports = {
     // },
   ],
   fetchBudgetPerRun: 2000,
-  // For when Gmailify stops: put mail fetched over POP3 into Gmail
+  // Put mail fetched over POP3 into Gmail when Gmailify didn't
   // (backend/fetch/gmailImport.js). Adds mail and labels, never deletes.
   // Needs `npm run gmail:login -- <credentials.json>` first. since: only mail
-  // delivered from this date on. labels: source id -> label in Gmail.
+  // delivered from this date on. minAgeHours: how long Gmailify gets to bring
+  // a mail to Gmail first (0 once Gmailify has stopped). labels: source id -> label in Gmail.
   gmailImport: {
     enabled: false,
     since: '2027-01-01',
+    minAgeHours: 6,
     labels: { kuk: 'kuk', xs4all: 'xs4all' },
   },
   // Mail for these addresses also gets this label, whichever source fetched

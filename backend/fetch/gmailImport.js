@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
 const path = require('node:path');
+const { ImapFlow } = require('imapflow');
 const config = require('../configLoader');
 const archiveStore = require('../ingest/archiveStore');
 const labelStore = require('../ingest/labelStore');
@@ -7,18 +8,22 @@ const { unwrapEnvelope } = require('../ingest/mboxParser');
 const { readCsv, appendCsvRows } = require('../ingest/csvUtil');
 const { sourceDir } = require('./sourceState');
 const { accessToken } = require('./gmailAuth');
+const { sourcePassword } = require('./secrets');
 
-// Puts mail the archive fetched over POP3 (KuK, xs4all) into Gmail, for when
-// Gmailify stops. OFF unless config.gmailImport.enabled is true. It only
+// Puts mail the archive fetched over POP3 (KuK, xs4all) into Gmail when it
+// didn't get there by itself (Gmailify). OFF unless config.gmailImport.enabled is true. It only
 // adds mail and labels to Gmail; it never changes or deletes any.
 //
 // Runs after the fetchers. A message is imported when all of these hold:
 // - a source in config.gmailImport.labels fetched it (its seen.csv), and it
 //   was delivered on or after config.gmailImport.since (top Received header;
 //   so switching on never pushes old mail into Gmail);
+// - it was delivered at least config.gmailImport.minAgeHours ago, which gives
+//   Gmailify the time to bring it to Gmail first;
 // - it is in the archive, and not in Trash or deleted for good there;
-// - the archive has no Gmail copy of it (content hash or Message-ID). Gmail's
-//   Spam isn't fetched, so a copy that is only there isn't noticed;
+// - the archive has no Gmail copy of it (content hash or Message-ID), and
+//   neither has Gmail itself, Spam and Trash included (looked up over IMAP,
+//   read-only, right before the import; logged as `present`);
 // - archive/gmail_import.csv doesn't have it (content hash or Message-ID).
 // users.messages.import keeps the message as it is and runs Gmail's spam
 // filter (without an SPF check). Gmail's copy then comes back through the
@@ -40,6 +45,7 @@ const COLUMNS = [
 ];
 const DEFAULT_PER_RUN = 100;
 const REJECTED = new Set([400, 413]);
+const HOUR_MS = 60 * 60 * 1000;
 
 function logPath() {
   return path.join(config.archiveDir, 'gmail_import.csv');
@@ -51,7 +57,11 @@ function settings() {
   if (!since || Number.isNaN(sinceDate.valueOf())) {
     throw new Error('config.gmailImport.since must be a date, e.g. \'2027-01-01\'');
   }
-  return { labels, since: sinceDate, ...rest };
+  const minAgeHours = rest.minAgeHours ?? 0;
+  if (!(minAgeHours >= 0)) throw new Error('config.gmailImport.minAgeHours must be a number');
+  return {
+    ...rest, labels, since: sinceDate, minAgeHours,
+  };
 }
 
 // When the account's own mail server took the message in.
@@ -73,13 +83,14 @@ function readMessage(entry) {
 }
 
 // The messages to import, oldest fetch first: [{ entry, source, label }].
-function pendingImports({ labels: labelFor, since }) {
+function pendingImports({ labels: labelFor, since, minAgeHours = 0 }, { now = new Date() } = {}) {
+  const newest = new Date(now.getTime() - minAgeHours * HOUR_MS);
   const entries = archiveStore.loadCatalogEntries({ withShadowed: true });
   const byHash = new Map(entries.map((entry) => [entry.contentHash, entry]));
   const log = readCsv(logPath());
   const done = new Set(log.map((row) => row.content_hash));
-  // Message-IDs in Gmail: imported before, or fetched from it.
-  const inGmail = new Set(log.filter((row) => row.status === 'imported')
+  // Message-IDs in Gmail: imported or found there before, or fetched from it.
+  const inGmail = new Set(log.filter((row) => row.status !== 'rejected')
     .map((row) => row.message_id));
   const gmailIds = (config.sources || []).filter((s) => s.gmail).map((s) => s.id);
   gmailIds.forEach((id) => {
@@ -96,13 +107,57 @@ function pendingImports({ labels: labelFor, since }) {
       if (!entry || done.has(hash) || inGmail.has(entry.messageId)) return;
       if (new Date(row.fetched_at) < since) return;
       if (labels.has(hash, 'Trash') || labels.has(hash, labelStore.HIDDEN_LABEL)) return;
-      if (deliveredAt(readMessage(entry), row.fetched_at) < since) return;
+      const delivered = deliveredAt(readMessage(entry), row.fetched_at);
+      if (delivered < since || delivered > newest) return;
       done.add(hash);
       inGmail.add(entry.messageId); // the same mail through both accounts: once
       pending.push({ entry, source, label });
     });
   });
   return pending;
+}
+
+// Which of these Message-IDs Gmail has in All Mail, Spam or Trash.
+async function findInGmail(messageIds) {
+  const source = config.sources.find((s) => s.gmail);
+  const client = new ImapFlow({
+    host: source.host,
+    port: source.port ?? 993,
+    secure: source.secure ?? true,
+    auth: { user: source.user, pass: sourcePassword(source) },
+    logger: false,
+  });
+  client.on('error', () => {}); // the pending command rejects as well
+  const found = new Set();
+  await client.connect();
+  try {
+    const boxes = (await client.list())
+      .filter((box) => ['\\All', '\\Junk', '\\Trash'].includes(box.specialUse));
+    // A mailbox hidden from IMAP in Gmail's settings can't be checked.
+    if (boxes.length !== 3) {
+      throw new Error('Gmail does not show All Mail, Spam and Trash over IMAP');
+    }
+    // eslint-disable-next-line no-restricted-syntax
+    for (const box of boxes) {
+      // eslint-disable-next-line no-await-in-loop
+      const lock = await client.getMailboxLock(box.path, { readOnly: true });
+      try {
+        // eslint-disable-next-line no-restricted-syntax
+        for (const id of messageIds) {
+          const header = { 'message-id': id.replace(/^<|>$/g, '') };
+          // eslint-disable-next-line no-await-in-loop
+          const uids = await client.search({ header }, { uid: true });
+          if (uids === false) throw new Error(`Gmail search failed in ${box.path}`);
+          if (uids.length > 0) found.add(id);
+        }
+      } finally {
+        lock.release();
+      }
+    }
+  } finally {
+    await client.logout().catch(() => {});
+  }
+  return found;
 }
 
 async function call(token, url, options = {}) {
@@ -157,9 +212,24 @@ function importMessage(token, rfc822, ids, api) {
   });
 }
 
-// Imports `pending`; returns { imported, rejected }. getToken/api: for tests.
-async function importMessages(pending, { getToken = accessToken, api = API } = {}) {
-  const result = { imported: 0, rejected: 0 };
+// Imports `pending`; returns { imported, rejected, present }. The options are
+// for tests.
+async function importMessages(allPending, {
+  getToken = accessToken, api = API, lookup = findInGmail,
+} = {}) {
+  const result = { imported: 0, rejected: 0, present: 0 };
+  if (allPending.length === 0) return result;
+  const found = await lookup(allPending.map(({ entry }) => entry.messageId));
+  const present = allPending.filter(({ entry }) => found.has(entry.messageId));
+  appendCsvRows(logPath(), COLUMNS, present.map(({ entry, source }) => ({
+    imported_utc: new Date().toISOString(),
+    content_hash: entry.contentHash,
+    message_id: entry.messageId,
+    source,
+    status: 'present',
+  })));
+  result.present = present.length;
+  const pending = allPending.filter(({ entry }) => !found.has(entry.messageId));
   if (pending.length === 0) return result;
   const token = await getToken();
   const ids = await labelIds(token, pending.map((item) => item.label), api);
@@ -206,8 +276,9 @@ async function main(args) {
   }
   const chosen = pending.filter(({ entry }) => entry.messageId === args[1]);
   if (chosen.length === 0) throw new Error('That message is not in the list of messages to import');
-  const { imported, rejected } = await importMessages(chosen);
-  console.log(`${imported} imported, ${rejected} rejected; see ${logPath()}`);
+  const { imported, rejected, present } = await importMessages(chosen);
+  console.log(`${imported} imported, ${rejected} rejected, ${present} already in Gmail; `
+    + `see ${logPath()}`);
 }
 
 if (require.main === module) {
